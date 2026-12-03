@@ -8,6 +8,7 @@ import {
   hexToRgb,
   hsvToRgb,
   isCapabilitiesActive,
+  isInternalHelperScenario,
   isOfflineDevice,
   isSensorDevice,
   primaryHouseholdId,
@@ -24,6 +25,14 @@ describe("format", () => {
   it("переводит названия сцен и оставляет неизвестные как есть", () => {
     expect(sceneLabel("reading")).toBe("Чтение");
     expect(sceneLabel("unknown-scene")).toBe("unknown-scene");
+  });
+
+  it("распознаёт служебные сценарии BB", () => {
+    expect(isInternalHelperScenario({ name: "BB 0e4a7407" })).toBe(true);
+    expect(isInternalHelperScenario({ name: "  BB 0E4A7407  " })).toBe(true);
+    expect(isInternalHelperScenario({ name: "Доброе утро" })).toBe(false);
+    expect(isInternalHelperScenario({ name: "BB 12345" })).toBe(false);
+    expect(isInternalHelperScenario({ name: "BB 123456789" })).toBe(false);
   });
 
   it("конвертирует RGB и HEX", () => {

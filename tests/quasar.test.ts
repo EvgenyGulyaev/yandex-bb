@@ -107,6 +107,28 @@ describe("QuasarSession", () => {
     expect(csrfHeaders).toEqual(["csrf-1", "csrf-2"]);
   });
 
+  it("не отправляет Content-Type для POST без тела", async () => {
+    const calls: Call[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+      if (String(input) === "https://yandex.ru/iot") {
+        return new Response(`{"csrfToken2":"csrf-test"}`, { status: 200 });
+      }
+      return jsonResponse({ status: "ok" });
+    }) as unknown as typeof fetch;
+
+    const session = new QuasarSession({ rawCookie: COOKIE, fetchImpl });
+    await session.requestJson(
+      "POST",
+      "https://iot.quasar.yandex.ru/m/user/scenarios/scn-1/actions",
+    );
+
+    const post = calls.find((call) => call.init?.method === "POST");
+    const headers = post?.init?.headers as Record<string, string> | undefined;
+    expect(headers?.["Content-Type"]).toBeUndefined();
+    expect(post?.init?.body).toBeUndefined();
+  });
+
   it("проходит цепочку x-token → music_token → glagol token", async () => {
     const calls: Call[] = [];
     const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -219,6 +241,7 @@ function stubSession(
 ): QuasarSession {
   return {
     cookieHeader: COOKIE,
+    sanitize: (text: string) => text,
     requestJson: async (method: string, url: string, body?: unknown) =>
       handler(method, url, body),
   } as unknown as QuasarSession;
@@ -642,6 +665,58 @@ describe("QuasarCloudClient", () => {
     expect(puts.at(-1)?.state.value).toBe("предыдущий трек");
     await client.cloudPlayerAction("q1", "volume", 0.7);
     expect(puts.at(-1)?.state.value).toBe("громкость 7");
+  });
+
+  it("бросает ошибку при status: error на PUT сценария", async () => {
+    const client = new QuasarCloudClient({
+      session: stubSession((method, url) => {
+        if (method === "GET" && url.endsWith("/m/user/scenarios")) {
+          return {
+            status: "ok",
+            scenarios: [
+              {
+                id: "scn-1",
+                triggers: [{ value: encodeSpeakerTrigger("q1") }],
+              },
+            ],
+          };
+        }
+        if (method === "PUT") {
+          return { status: "error", message: "Сценарий не найден" };
+        }
+        return { status: "ok" };
+      }),
+    });
+
+    await expect(client.say("q1", "Привет")).rejects.toThrow(
+      "Сценарий не найден",
+    );
+  });
+
+  it("бросает ошибку при status: error на запуске actions", async () => {
+    const client = new QuasarCloudClient({
+      session: stubSession((method, url) => {
+        if (method === "GET" && url.endsWith("/m/user/scenarios")) {
+          return {
+            status: "ok",
+            scenarios: [
+              {
+                id: "scn-1",
+                triggers: [{ value: encodeSpeakerTrigger("q1") }],
+              },
+            ],
+          };
+        }
+        if (method === "POST" && url.endsWith("/actions")) {
+          return { status: "error", code: "BAD_ACTION" };
+        }
+        return { status: "ok" };
+      }),
+    });
+
+    await expect(client.sendTextCommand("q1", "включи свет")).rejects.toThrow(
+      "BAD_ACTION",
+    );
   });
 
   it("обрезает слишком длинный текст до 300 символов", async () => {

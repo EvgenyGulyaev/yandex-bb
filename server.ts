@@ -727,6 +727,22 @@ export function createPlugin(deps: PluginDeps = {}) {
       return request;
     }
 
+    async function resolveStationQuasarId(deviceId: string): Promise<string> {
+      try {
+        const speakers =
+          quasarSpeakers.length > 0
+            ? quasarSpeakers
+            : await loadQuasarSpeakers();
+        const speaker = speakers.find(
+          (candidate) =>
+            candidate.id === deviceId || candidate.quasarId === deviceId,
+        );
+        return speaker?.quasarId ?? deviceId;
+      } catch {
+        return deviceId;
+      }
+    }
+
     function ensureQuasarRealtime(clients: {
       session: QuasarSession;
       cloud: QuasarCloudClient;
@@ -1331,6 +1347,21 @@ export function createPlugin(deps: PluginDeps = {}) {
         if (!isQuasarConfigured()) {
           return { ok: false, error: "Cookie Яндекса не задан." };
         }
+        const manager = quasarGlagol;
+        if (manager !== null) {
+          const targetQuasarId = await resolveStationQuasarId(deviceId);
+          if (manager.isConnected(targetQuasarId)) {
+            try {
+              await manager.sendCommand(targetQuasarId, {
+                command: "sendText",
+                text,
+              });
+              return { ok: true };
+            } catch {
+              // локальная команда не прошла — пробуем облако
+            }
+          }
+        }
         try {
           const clients = getQuasarClients();
           if (clients === null) {
@@ -1348,12 +1379,18 @@ export function createPlugin(deps: PluginDeps = {}) {
           return { ok: false, error: "Cookie Яндекса не задан." };
         }
         const manager = quasarGlagol;
-        if (manager !== null && manager.isConnected(deviceId)) {
-          try {
-            await manager.sendCommand(deviceId, glagolPayload(action, volume));
-            return { ok: true };
-          } catch {
-            // локальная команда не прошла — пробуем облако
+        if (manager !== null) {
+          const targetQuasarId = await resolveStationQuasarId(deviceId);
+          if (manager.isConnected(targetQuasarId)) {
+            try {
+              await manager.sendCommand(
+                targetQuasarId,
+                glagolPayload(action, volume),
+              );
+              return { ok: true };
+            } catch {
+              // локальная команда не прошла — пробуем облако
+            }
           }
         }
         try {

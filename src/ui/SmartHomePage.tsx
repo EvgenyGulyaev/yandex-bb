@@ -17,6 +17,7 @@ import {
   capabilityOf,
   groupCapabilities,
   isCapabilitiesActive,
+  isInternalHelperScenario,
   isOfflineDevice,
   isSensorDevice,
   primaryHouseholdId,
@@ -432,6 +433,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
   const filteredScenarios = useMemo(() => {
     const scenarios = snapshot?.scenarios ?? [];
     return scenarios.filter((scenario) => {
+      if (isInternalHelperScenario(scenario)) return false;
       if (roomFilter === "favorites" && !favoriteSets.scenarios.has(scenario.id)) {
         return false;
       }

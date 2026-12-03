@@ -306,6 +306,21 @@ describe("панель «Умный дом»", () => {
     });
   });
 
+  it("скрывает служебные сценарии BB из блока «Сценарии»", async () => {
+    renderDashboard({
+      snapshot: {
+        ...snapshot,
+        scenarios: [
+          ...snapshot.scenarios,
+          { id: "scn-bb", name: "BB 0e4a7407", isActive: false, icon: null },
+        ],
+      },
+    });
+    await screen.findByText("Доброе утро");
+    expect(screen.getByText("Ночь")).toBeTruthy();
+    expect(screen.queryByText("BB 0e4a7407")).toBeNull();
+  });
+
   it("переключает избранное", async () => {
     const calls: Array<{ kind: string; id: string }> = [];
     renderDashboard({

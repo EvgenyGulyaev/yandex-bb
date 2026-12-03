@@ -4,6 +4,7 @@ import type {
   SmartHomeDevice,
   SmartHomeGroup,
   SmartHomeProperty,
+  SmartHomeScenario,
   SmartHomeSnapshot,
 } from "../shared/schema";
 
@@ -23,6 +24,12 @@ export const SCENE_LABELS: Record<string, string> = {
 
 export function sceneLabel(scene: string): string {
   return SCENE_LABELS[scene] ?? scene;
+}
+
+export function isInternalHelperScenario(
+  scenario: Pick<SmartHomeScenario, "name">,
+): boolean {
+  return /^BB [0-9a-f]{8}$/iu.test(scenario.name.trim());
 }
 
 export function categoryIcon(category: DeviceCategory): string {

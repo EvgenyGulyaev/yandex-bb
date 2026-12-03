@@ -242,6 +242,7 @@ export class QuasarCloudClient {
       buildScenario(deviceId, TTS_PLACEHOLDER_CAPABILITY),
       signal,
     );
+    this.assertQuasarOk(created, "Не удалось создать сценарий для Станции.");
     const scenarioId = scenarioIdOf(created);
     if (scenarioId === null) {
       throw new Error("Не удалось создать сценарий для Станции.");
@@ -336,12 +337,13 @@ export class QuasarCloudClient {
     );
 
     const update = async (): Promise<void> => {
-      await this.session.requestJson(
+      const updated = await this.session.requestJson(
         "PUT",
         `${SCENARIOS_V4_URL}/${encodeURIComponent(scenarioId)}`,
         buildScenario(deviceId, item),
         signal,
       );
+      this.assertQuasarOk(updated, "Не удалось обновить сценарий Станции.");
     };
 
     try {
@@ -361,12 +363,25 @@ export class QuasarCloudClient {
       }
     }
 
-    await this.session.requestJson(
+    const action = await this.session.requestJson(
       "POST",
       `${SCENARIOS_URL}/${encodeURIComponent(scenarioId)}/actions`,
       undefined,
       signal,
     );
+    this.assertQuasarOk(action, "Не удалось запустить сценарий Станции.");
+  }
+
+  private assertQuasarOk(payload: unknown, fallbackMessage: string): void {
+    const record = asRecord(payload);
+    if (record === null) return;
+    const status = asString(record.status);
+    if (status === null) return;
+    const normalized = status.trim().toLowerCase();
+    if (normalized === "ok" || normalized === "success") return;
+    const reason =
+      asString(record.message) ?? asString(record.code) ?? fallbackMessage;
+    throw new Error(this.session.sanitize(reason));
   }
 }
 

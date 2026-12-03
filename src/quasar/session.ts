@@ -189,7 +189,7 @@ export class QuasarSession {
         Accept: "application/json",
       };
       if (withCsrf) {
-        headers["Content-Type"] = "application/json";
+        if (body !== undefined) headers["Content-Type"] = "application/json";
         headers["x-csrf-token"] = await this.getCsrfToken(signal);
       }
       const response = await this.fetchWithTimeout(

@@ -1147,7 +1147,7 @@ describe("Quasar-слой", () => {
     ).toBe("продолжи");
   });
 
-  it("panelHeartbeat запускает realtime и Glagol, dispose их закрывает", async () => {
+  it("panelHeartbeat запускает realtime и Glagol, станции по quasarId, dispose их закрывает", async () => {
     const quasar = mockQuasarFetch();
     const ws = fakeWsFactory();
     const { host } = await load({
@@ -1178,14 +1178,28 @@ describe("Quasar-слой", () => {
     expect(stations.stations[0]?.mode).toBe("local");
     expect(stations.realtimeConnected).toBe(true);
 
-    const player = (await host.harness.behavior.callRpc("stationPlayer", {
-      deviceId: "q1",
-      action: "pause",
-    })) as { ok: boolean };
-    expect(player.ok).toBe(true);
     const glagolSocket = ws.sockets.find(
       (socket) => socket.url === "wss://192.168.1.10:8443",
     );
+
+    const command = (await host.harness.behavior.callRpc("stationCommand", {
+      deviceId: "iot-station-1",
+      text: "включи свет",
+    })) as { ok: boolean };
+    expect(command.ok).toBe(true);
+    const commandFrame = JSON.parse(glagolSocket?.sent.at(-1) ?? "{}") as {
+      payload?: { command?: string; text?: string };
+    };
+    expect(commandFrame.payload).toMatchObject({
+      command: "sendText",
+      text: "включи свет",
+    });
+
+    const player = (await host.harness.behavior.callRpc("stationPlayer", {
+      deviceId: "iot-station-1",
+      action: "pause",
+    })) as { ok: boolean };
+    expect(player.ok).toBe(true);
     const sent = JSON.parse(glagolSocket?.sent.at(-1) ?? "{}") as {
       payload?: { command?: string };
     };
