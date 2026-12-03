@@ -1,0 +1,92 @@
+import { describe, expect, it } from "vitest";
+import {
+  COLOR_PRESETS,
+  capabilityOf,
+  hexToRgb,
+  hsvToRgb,
+  rgbToHex,
+  rgbToHsv,
+  sceneLabel,
+  temperatureAtK,
+} from "../src/ui/format";
+import { scenarioIcon } from "../src/ui/ScenarioGrid";
+import { applyActions } from "../src/ui/optimistic";
+import type { SmartHomeCapability } from "../src/shared/schema";
+
+describe("format", () => {
+  it("переводит названия сцен и оставляет неизвестные как есть", () => {
+    expect(sceneLabel("reading")).toBe("Чтение");
+    expect(sceneLabel("unknown-scene")).toBe("unknown-scene");
+  });
+
+  it("конвертирует RGB и HEX", () => {
+    expect(rgbToHex(0x112233)).toBe("#112233");
+    expect(hexToRgb("#112233")).toBe(0x112233);
+    expect(hexToRgb("bad")).toBe(0xffffff);
+  });
+
+  it("конвертирует RGB <-> HSV", () => {
+    expect(rgbToHsv(0xff0000)).toEqual({ h: 0, s: 100, v: 100 });
+    expect(rgbToHsv(0x00ff00)).toEqual({ h: 120, s: 100, v: 100 });
+    expect(hsvToRgb(120, 100, 100)).toBe(0x00ff00);
+    expect(hsvToRgb(0, 0, 0)).toBe(0x000000);
+  });
+
+  it("отдаёт корректный многоступенчатый градиент", () => {
+    const gradient = temperatureAtK(4000, 2700, 6500);
+    expect(gradient.startsWith("linear-gradient(to right,")).toBe(true);
+    expect(gradient.match(/\d+%/gu)?.length).toBe(3);
+    expect(gradient).not.toContain("rgb()");
+  });
+
+  it("содержит девять цветовых пресетов", () => {
+    expect(COLOR_PRESETS).toHaveLength(9);
+  });
+});
+
+describe("scenarioIcon", () => {
+  it("маппит lowercase-иконки Яндекса в Lucide-имена", () => {
+    expect(scenarioIcon({ id: "1", name: "n", isActive: false, icon: "sun" })).toBe("Sun");
+    expect(scenarioIcon({ id: "1", name: "n", isActive: false, icon: "home" })).toBe("Home");
+    expect(scenarioIcon({ id: "1", name: "n", isActive: false, icon: "moon" })).toBe("Moon");
+    expect(scenarioIcon({ id: "1", name: "n", isActive: false, icon: "alarm" })).toBe("Bell");
+    expect(scenarioIcon({ id: "1", name: "n", isActive: false, icon: "light" })).toBe(
+      "Lightbulb",
+    );
+    expect(scenarioIcon({ id: "1", name: "n", isActive: false, icon: "power" })).toBe("Power");
+  });
+
+  it("падает в Sparkles для неизвестной иконки и Play для активного", () => {
+    expect(scenarioIcon({ id: "1", name: "n", isActive: false, icon: "weird" })).toBe("Sparkles");
+    expect(scenarioIcon({ id: "1", name: "n", isActive: false, icon: null })).toBe("Sparkles");
+    expect(scenarioIcon({ id: "1", name: "n", isActive: true, icon: "sun" })).toBe("Play");
+  });
+});
+
+describe("оптимистичные обновления", () => {
+  const capabilities: SmartHomeCapability[] = [
+    { kind: "on_off", retrievable: true, split: false, on: false },
+    { kind: "brightness", retrievable: true, value: 10, min: 1, max: 100, precision: 1 },
+    { kind: "color_scene", retrievable: true, value: null, scenes: ["night"] },
+  ];
+
+  it("применяет on_off, brightness, scene", () => {
+    const next = applyActions(capabilities, [
+      { kind: "on_off", on: true },
+      { kind: "brightness", value: 80 },
+      { kind: "color_scene", scene: "night" },
+    ]);
+    expect(capabilityOf(next, "on_off")?.on).toBe(true);
+    expect(capabilityOf(next, "brightness")?.value).toBe(80);
+    expect(capabilityOf(next, "color_scene")?.value).toBe("night");
+    expect(capabilityOf(capabilities, "on_off")?.on).toBe(false);
+  });
+
+  it("игнорирует действия для отсутствующих возможностей", () => {
+    const next = applyActions(capabilities, [
+      { kind: "temperature_k", value: 3000 },
+      { kind: "mode", instance: "program", value: "eco" },
+    ]);
+    expect(next).toEqual(capabilities);
+  });
+});

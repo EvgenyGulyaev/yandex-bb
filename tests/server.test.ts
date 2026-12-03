@@ -1,0 +1,385 @@
+import { describe, expect, it } from "vitest";
+import {
+  createFakePluginHost,
+  experimental_scanPublicSdkOnly,
+} from "@get-bb/plugin-sdk/testing";
+import type { FakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { createPlugin } from "../server";
+import type { SmartHomeSnapshot } from "../src/shared/schema";
+
+const TOKEN = "yandex-secret-token-abc123";
+
+
+interface RecordedCall {
+  url: string;
+  init: RequestInit | undefined;
+}
+
+function mockFetch(options: {
+  userInfo?: unknown;
+  actions?: unknown;
+  status?: number;
+  onCall?: (call: RecordedCall) => void;
+} = {}): { fetchImpl: typeof fetch; calls: RecordedCall[] } {
+  const calls: RecordedCall[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const call = { url: String(input), init };
+    calls.push(call);
+    options.onCall?.(call);
+    if (options.status !== undefined && options.status !== 200) {
+      return new Response(JSON.stringify({ error: "nope" }), { status: options.status });
+    }
+    if (call.url.endsWith("/v1.0/user/info")) {
+      return jsonResponse(options.userInfo ?? userInfoPayload);
+    }
+    return jsonResponse(options.actions ?? { status: "ok", devices: [] });
+  }) as unknown as typeof fetch;
+  return { fetchImpl, calls };
+}
+
+function jsonResponse(body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+const userInfoPayload = {
+  status: "ok",
+  households: [{ id: "hh", name: "Дом" }],
+  rooms: [{ id: "room", name: "Кухня", household_id: "hh", devices: [] }],
+  groups: [],
+  scenarios: [{ id: "scn-1", name: "Утро", is_active: false }],
+  devices: [
+    {
+      id: "dev-1",
+      name: "Люстра",
+      type: "devices.types.light",
+      room: "room",
+      capabilities: [
+        { type: "devices.capabilities.on_off", retrievable: true, state: { instance: "on", value: true } },
+      ],
+    },
+  ],
+};
+
+async function load(options: {
+  settings?: Record<string, string | number | boolean>;
+  fetch?: ReturnType<typeof mockFetch>;
+} = {}): Promise<{ host: FakePluginHost; calls: RecordedCall[] }> {
+  const mock = options.fetch ?? mockFetch();
+  const host = createFakePluginHost({
+    pluginId: "alice-smart-home",
+    ...(options.settings === undefined ? {} : { settings: options.settings }),
+  });
+  await createPlugin({ fetchImpl: mock.fetchImpl })(host.bb);
+  return { host, calls: mock.calls };
+}
+
+describe("плагин без токена", () => {
+  it("getStatus сообщает, что не настроено", async () => {
+    const { host } = await load();
+    const status = await host.harness.behavior.callRpc("getStatus");
+    expect(status).toEqual({
+      configured: false,
+      providerId: "yandex-official",
+      pollIntervalSec: 15,
+      showOtherDevices: true,
+    });
+  });
+
+  it("getSnapshot возвращает пустой снимок без ошибки", async () => {
+    const { host, calls } = await load();
+    const result = (await host.harness.behavior.callRpc("getSnapshot", {})) as {
+      configured: boolean;
+      snapshot: unknown;
+      error: unknown;
+    };
+    expect(result.configured).toBe(false);
+    expect(result.snapshot).toBeNull();
+    expect(result.error).toBeNull();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("testConnection подсказывает добавить токен", async () => {
+    const { host } = await load();
+    const result = (await host.harness.behavior.callRpc("testConnection")) as {
+      ok: boolean;
+      error?: string;
+    };
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("OAuth-токен");
+  });
+
+  it("экшены без токена возвращают понятную ошибку", async () => {
+    const { host } = await load();
+    const action = (await host.harness.behavior.callRpc("deviceAction", {
+      deviceId: "dev-1",
+      actions: [{ kind: "on_off", on: true }],
+    })) as { ok: boolean; error?: string };
+    expect(action.ok).toBe(false);
+    expect(action.error).toContain("OAuth-токен");
+  });
+});
+
+describe("плагин с токеном", () => {
+  const settings = { oauthToken: TOKEN };
+
+  it("getSnapshot отдаёт нормализованные данные", async () => {
+    const { host } = await load({ settings });
+    const result = (await host.harness.behavior.callRpc("getSnapshot", {})) as {
+      configured: boolean;
+      snapshot: SmartHomeSnapshot;
+      favorites: { deviceIds: string[] };
+      error: unknown;
+    };
+    expect(result.configured).toBe(true);
+    expect(result.error).toBeNull();
+    expect(result.snapshot.devices[0]?.name).toBe("Люстра");
+    expect(result.snapshot.scenarios[0]?.id).toBe("scn-1");
+    expect(result.favorites).toEqual({ deviceIds: [], groupIds: [], scenarioIds: [] });
+  });
+
+  it("кэширует снимок и force обходит кэш", async () => {
+    const mock = mockFetch();
+    const { host } = await load({ settings, fetch: mock });
+    await host.harness.behavior.callRpc("getSnapshot", {});
+    await host.harness.behavior.callRpc("getSnapshot", {});
+    expect(mock.calls).toHaveLength(1);
+    await host.harness.behavior.callRpc("getSnapshot", { force: true });
+    expect(mock.calls).toHaveLength(2);
+  });
+
+  it("дедуплицирует одновременные запросы", async () => {
+    const mock = mockFetch();
+    const { host } = await load({ settings, fetch: mock });
+    await Promise.all([
+      host.harness.behavior.callRpc("getSnapshot", {}),
+      host.harness.behavior.callRpc("getSnapshot", {}),
+      host.harness.behavior.callRpc("getSnapshot", {}),
+    ]);
+    expect(mock.calls).toHaveLength(1);
+  });
+
+  it("возвращает кэш и ошибку, если апстрим упал после успеха", async () => {
+    let healthy = true;
+    const mock = mockFetch({
+      get userInfo() {
+        return healthy ? userInfoPayload : undefined;
+      },
+      onCall: () => {
+        if (!healthy) throw new TypeError("network down");
+      },
+    });
+    const { host } = await load({ settings, fetch: mock });
+    const first = (await host.harness.behavior.callRpc("getSnapshot", {})) as {
+      snapshot: SmartHomeSnapshot | null;
+    };
+    expect(first.snapshot?.devices).toHaveLength(1);
+
+    healthy = false;
+    const second = (await host.harness.behavior.callRpc("getSnapshot", {
+      force: true,
+    })) as { snapshot: SmartHomeSnapshot | null; error: string | null };
+    expect(second.error).toBe("Не удалось подключиться к api.iot.yandex.net.");
+    expect(second.snapshot?.devices).toHaveLength(1);
+  });
+
+  it("инвалидирует кэш и публикует сигнал после deviceAction", async () => {
+    const mock = mockFetch();
+    const { host } = await load({ settings, fetch: mock });
+    await host.harness.behavior.callRpc("getSnapshot", {});
+    const result = (await host.harness.behavior.callRpc("deviceAction", {
+      deviceId: "dev-1",
+      actions: [{ kind: "on_off", on: true }],
+    })) as { ok: boolean };
+
+    expect(result.ok).toBe(true);
+    const signals = host.harness.inspection.realtimeSignals;
+    expect(signals.at(-1)).toEqual({
+      channel: "state-changed",
+      payload: { reason: "device-action" },
+    });
+
+    await host.harness.behavior.callRpc("getSnapshot", {});
+    expect(mock.calls.filter((call) => call.url.endsWith("/user/info"))).toHaveLength(2);
+  });
+
+  it("groupAction и runScenario тоже инвалидируют кэш", async () => {
+    const mock = mockFetch();
+    const { host } = await load({ settings, fetch: mock });
+    await host.harness.behavior.callRpc("getSnapshot", {});
+    await host.harness.behavior.callRpc("groupAction", {
+      groupId: "group-1",
+      actions: [{ kind: "brightness", value: 50 }],
+    });
+    await host.harness.behavior.callRpc("runScenario", { scenarioId: "scn-1" });
+    await host.harness.behavior.callRpc("getSnapshot", {});
+
+    const reasons = host.harness.inspection.realtimeSignals.map(
+      (signal) => (signal.payload as { reason: string }).reason,
+    );
+    expect(reasons).toEqual(["group-action", "scenario"]);
+    expect(mock.calls.filter((call) => call.url.endsWith("/user/info"))).toHaveLength(2);
+  });
+
+  it("пробрасывает ошибку выполнения команды без токена", async () => {
+    const mock = mockFetch({
+      actions: {
+        status: "ok",
+        devices: [
+          {
+            id: "dev-1",
+            capabilities: [
+              {
+                type: "devices.capabilities.on_off",
+                state: { instance: "on", action_result: { status: "ERROR", error_code: "OFFLINE" } },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const { host } = await load({ settings, fetch: mock });
+    const result = (await host.harness.behavior.callRpc("deviceAction", {
+      deviceId: "dev-1",
+      actions: [{ kind: "on_off", on: true }],
+    })) as { ok: boolean; error?: string };
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("OFFLINE");
+    expect(result.error).not.toContain(TOKEN);
+  });
+
+  it("testConnection возвращает счётчики", async () => {
+    const { host } = await load({ settings });
+    const result = (await host.harness.behavior.callRpc("testConnection")) as {
+      ok: boolean;
+      deviceCount: number;
+      scenarioCount: number;
+    };
+    expect(result).toEqual({ ok: true, deviceCount: 1, scenarioCount: 1 });
+  });
+
+  it("401 маскируется и не раскрывает токен", async () => {
+    const mock = mockFetch({ status: 401 });
+    const { host } = await load({ settings, fetch: mock });
+    const result = (await host.harness.behavior.callRpc("getSnapshot", {})) as {
+      error: string;
+    };
+    expect(result.error).toBe(
+      "Недействительный OAuth-токен или отсутствуют права iot:view / iot:control",
+    );
+    const everything = JSON.stringify([
+      result,
+      host.harness.inspection.logEntries,
+      host.harness.inspection.realtimeSignals,
+    ]);
+    expect(everything).not.toContain(TOKEN);
+  });
+});
+
+describe("избранное", () => {
+  it("переключается и сохраняется в KV", async () => {
+    const { host } = await load({ settings: { oauthToken: TOKEN } });
+    const first = (await host.harness.behavior.callRpc("toggleFavorite", {
+      kind: "device",
+      id: "dev-1",
+    })) as { favorites: { deviceIds: string[] } };
+    expect(first.favorites.deviceIds).toEqual(["dev-1"]);
+    expect(await host.bb.storage.kv.get("favorites")).toEqual({
+      deviceIds: ["dev-1"],
+      groupIds: [],
+      scenarioIds: [],
+    });
+    expect(host.harness.inspection.realtimeSignals.at(-1)).toEqual({
+      channel: "state-changed",
+      payload: { reason: "favorites" },
+    });
+
+    const second = (await host.harness.behavior.callRpc("toggleFavorite", {
+      kind: "device",
+      id: "dev-1",
+    })) as { favorites: { deviceIds: string[] } };
+    expect(second.favorites.deviceIds).toEqual([]);
+  });
+
+  it("добавляет группы и сценарии", async () => {
+    const { host } = await load({ settings: { oauthToken: TOKEN } });
+    await host.harness.behavior.callRpc("toggleFavorite", { kind: "group", id: "g1" });
+    const result = (await host.harness.behavior.callRpc("toggleFavorite", {
+      kind: "scenario",
+      id: "s1",
+    })) as { favorites: Record<string, string[]> };
+    expect(result.favorites).toEqual({
+      deviceIds: [],
+      groupIds: ["g1"],
+      scenarioIds: ["s1"],
+    });
+  });
+
+  it("устойчив к испорченному значению в KV", async () => {
+    const { host } = await load({ settings: { oauthToken: TOKEN } });
+    await host.bb.storage.kv.set("favorites", { broken: true });
+    const result = (await host.harness.behavior.callRpc("getSnapshot", {})) as {
+      favorites: unknown;
+    };
+    expect(result.favorites).toEqual({ deviceIds: [], groupIds: [], scenarioIds: [] });
+  });
+});
+
+describe("настройки", () => {
+  it("изменение настроек сбрасывает кэш и публикует сигнал", async () => {
+    const mock = mockFetch();
+    const { host } = await load({ settings: { oauthToken: TOKEN }, fetch: mock });
+    await host.harness.behavior.callRpc("getSnapshot", {});
+    await host.harness.behavior.setSettings({ pollIntervalSec: 60 });
+
+    expect(host.harness.inspection.realtimeSignals.at(-1)).toEqual({
+      channel: "state-changed",
+      payload: { reason: "settings" },
+    });
+
+    const result = (await host.harness.behavior.callRpc("getSnapshot", {})) as {
+      pollIntervalSec: number;
+    };
+    expect(result.pollIntervalSec).toBe(60);
+    expect(mock.calls.filter((call) => call.url.endsWith("/user/info"))).toHaveLength(2);
+  });
+
+  it("getStatus отражает showOtherDevices", async () => {
+    const { host } = await load({
+      settings: { oauthToken: TOKEN, showOtherDevices: false },
+    });
+    const status = (await host.harness.behavior.callRpc("getStatus")) as {
+      showOtherDevices: boolean;
+    };
+    expect(status.showOtherDevices).toBe(false);
+  });
+});
+
+describe("жизненный цикл и контракт", () => {
+  it("onDispose очищает состояние без ошибок", async () => {
+    const { host } = await load({ settings: { oauthToken: TOKEN } });
+    await expect(host.harness.lifecycle.dispose()).resolves.toBeUndefined();
+  });
+
+  it("uses only the public SDK", () => {
+    const scan = experimental_scanPublicSdkOnly(process.cwd(), {
+      allow: [
+        /^react$/u,
+        /^react-dom$/u,
+        /^@\/components\/ui\/(?:button|icon|input)$/u,
+        /^@\/lib\/utils$/u,
+        /^sonner$/u,
+        /^clsx$/u,
+        /^tailwind-merge$/u,
+        /^class-variance-authority$/u,
+        /^@radix-ui\/react-(?:slot|checkbox|dialog)$/u,
+        /^@testing-library\/react$/u,
+        /^vitest(?:\/config)?$/u,
+      ],
+    });
+    expect(scan.violations).toEqual([]);
+    expect(scan.privateDependencies).toEqual([]);
+  });
+});
