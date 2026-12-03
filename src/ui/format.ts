@@ -3,6 +3,7 @@ import type {
   SmartHomeCapability,
   SmartHomeDevice,
   SmartHomeGroup,
+  SmartHomeProperty,
 } from "../shared/schema";
 
 export const SCENE_LABELS: Record<string, string> = {
@@ -74,6 +75,71 @@ export function capabilityOf<K extends SmartHomeCapability["kind"]>(
 
 export function isCapabilitiesActive(capabilities: SmartHomeCapability[]): boolean {
   return capabilityOf(capabilities, "on_off")?.on === true;
+}
+
+export function formatPropertyValue(property: SmartHomeProperty): string {
+  const unit = propertyUnit(property.instance, property.unit);
+  const suffix = unit === null ? "" : ` ${unit}`;
+  if (typeof property.value === "number") {
+    return `${formatNumber(property.value)}${suffix}`;
+  }
+  return `${property.value ?? "—"}${suffix}`;
+}
+
+const SUMMARY_PROPERTY_PRIORITY = [
+  "power",
+  "temperature",
+  "humidity",
+  "voltage",
+  "amperage",
+  "battery_level",
+  "co2_level",
+  "illuminance",
+];
+
+function primaryProperty(properties: SmartHomeProperty[]): SmartHomeProperty | null {
+  const visible = properties.filter((property) => property.value !== null);
+  for (const instance of SUMMARY_PROPERTY_PRIORITY) {
+    const match = visible.find((property) => property.instance === instance);
+    if (match !== undefined) return match;
+  }
+  return visible[0] ?? null;
+}
+
+export function formatDeviceSummary(
+  device: Pick<SmartHomeDevice, "capabilities" | "properties">,
+): string {
+  const { capabilities } = device;
+  const parts: string[] = [];
+  const onOff = capabilityOf(capabilities, "on_off");
+  if (onOff === undefined) parts.push("Без переключателя");
+  else parts.push(onOff.on === true ? "Вкл" : "Выкл");
+
+  if (onOff?.on === true) {
+    const brightness = capabilityOf(capabilities, "brightness");
+    if (brightness?.value !== null && brightness?.value !== undefined) {
+      parts.push(`${Math.round(brightness.value)}%`);
+    }
+    const temperature = capabilityOf(capabilities, "temperature_k");
+    if (temperature?.value !== null && temperature?.value !== undefined) {
+      parts.push(`${Math.round(temperature.value)} K`);
+    }
+  }
+
+  const property = primaryProperty(device.properties);
+  if (property !== null) parts.push(formatPropertyValue(property));
+
+  return parts.join(" · ");
+}
+
+export function capabilityColor(capabilities: SmartHomeCapability[]): number | null {
+  const rgb = capabilityOf(capabilities, "color_rgb");
+  if (rgb?.value !== null && rgb?.value !== undefined) return rgb.value;
+  const hsv = capabilityOf(capabilities, "color_hsv");
+  if (hsv?.value !== null && hsv?.value !== undefined) {
+    return hsvToRgb(hsv.value.h, hsv.value.s, hsv.value.v);
+  }
+  return null;
 }
 
 export function groupCapabilities(

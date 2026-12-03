@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type {
   SmartHomeAction,
   SmartHomeDevice,
@@ -9,7 +10,7 @@ import { cn } from "@/lib/utils";
 import { CapabilityControls } from "./CapabilityControls";
 import { useOptimisticCapabilities } from "./use-optimistic-capabilities";
 import { capabilityOf, categoryIcon, groupCapabilities } from "./format";
-import { StarButton } from "./DeviceCard";
+import { PowerToggle, StarButton } from "./DeviceCard";
 
 export function GroupCard({
   group,
@@ -24,6 +25,7 @@ export function GroupCard({
   onToggleFavorite(): void;
   execute(actions: SmartHomeAction[]): Promise<{ ok: boolean; error?: string }>;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const baseCapabilities = groupCapabilities(group, devices);
   const { capabilities, run, pending } = useOptimisticCapabilities(
     baseCapabilities,
@@ -33,15 +35,20 @@ export function GroupCard({
   const onOff = capabilityOf(capabilities, "on_off");
   const isOn = onOff?.on === true;
   const hasControls = capabilities.some((capability) => capability.kind !== "on_off");
+  const brightness = capabilityOf(capabilities, "brightness");
+  const summaryParts = [`Группа · ${group.deviceIds.length} устр.`];
+  if (brightness?.value !== null && brightness?.value !== undefined) {
+    summaryParts.push(`${Math.round(brightness.value)}%`);
+  }
 
   return (
     <div
       className={cn(
-        "flex flex-col gap-3 rounded-lg border border-border bg-card p-3 transition-colors",
+        "flex min-h-16 flex-col justify-center rounded-lg border border-border bg-card p-2.5 transition-colors",
         isOn && "border-primary/40",
       )}
     >
-      <div className="flex items-start gap-2">
+      <div className="flex items-center gap-2">
         <div
           className={cn(
             "flex size-8 shrink-0 items-center justify-center rounded-md border border-border",
@@ -55,30 +62,43 @@ export function GroupCard({
             {group.name}
           </p>
           <p className="truncate text-xs text-muted-foreground">
-            Группа · {group.deviceIds.length} устр.
+            {summaryParts.join(" · ")}
           </p>
         </div>
-        <StarButton active={favorite} onClick={onToggleFavorite} />
+        <div className="flex shrink-0 items-center gap-1">
+          <StarButton active={favorite} onClick={onToggleFavorite} />
+          {hasControls ? (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-7 text-muted-foreground hover:text-foreground"
+              aria-expanded={expanded}
+              aria-label={`Параметры «${group.name}»`}
+              onClick={() => setExpanded((previous) => !previous)}
+            >
+              <Icon
+                name={expanded ? "ChevronDown" : "SlidersHorizontal"}
+                className="size-3.5"
+              />
+            </Button>
+          ) : null}
+          {onOff === undefined ? null : (
+            <PowerToggle
+              name={group.name}
+              on={isOn}
+              pending={pending}
+              onToggle={() => {
+                void run([{ kind: "on_off", on: !isOn }]);
+              }}
+            />
+          )}
+        </div>
       </div>
 
-      {onOff === undefined ? null : (
-        <Button
-          variant={isOn ? "default" : "outline"}
-          size="sm"
-          className="w-full"
-          aria-pressed={isOn}
-          disabled={pending}
-          onClick={() => {
-            void run([{ kind: "on_off", on: !isOn }]);
-          }}
-        >
-          <Icon name="Power" className="size-4" />
-          {isOn ? "Выключить группу" : "Включить группу"}
-        </Button>
-      )}
-
-      {hasControls ? (
-        <CapabilityControls capabilities={capabilities} disabled={pending} run={run} />
+      {expanded && hasControls ? (
+        <div className="mt-2.5 flex flex-col gap-2.5 border-t border-border pt-2.5">
+          <CapabilityControls capabilities={capabilities} disabled={pending} run={run} />
+        </div>
       ) : null}
     </div>
   );

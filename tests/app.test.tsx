@@ -109,8 +109,19 @@ function renderDashboard(overrides: {
   });
 }
 
+const COLLAPSED_KEY = "test-plugin:collapsed-sections";
+
+function sectionHeader(name: RegExp): HTMLElement {
+  const header = screen
+    .getAllByRole("button", { name })
+    .find((button) => button.hasAttribute("aria-expanded"));
+  if (header === undefined) throw new Error(`Секция ${String(name)} не найдена`);
+  return header as HTMLElement;
+}
+
 afterEach(() => {
   cleanup();
+  localStorage.clear();
 });
 
 describe("панель «Умный дом»", () => {
@@ -142,11 +153,11 @@ describe("панель «Умный дом»", () => {
     expect(screen.getByText("Люстры кухни")).toBeTruthy();
     expect(screen.getAllByText("Люстра").length).toBeGreaterThan(0);
     expect(screen.getByText("Розетка чайника")).toBeTruthy();
-    expect(screen.getByText("Яркость")).toBeTruthy();
-    expect(screen.getByText("1234 Вт")).toBeTruthy();
+    expect(screen.getByText("Вкл · 40%")).toBeTruthy();
+    expect(screen.getByText(/1234 Вт/)).toBeTruthy();
   });
 
-  it("переключает розетку через deviceAction", async () => {
+  it("переключает розетку через компактный тумблер", async () => {
     const calls: Array<{ deviceId: string; actions: unknown[] }> = [];
     renderDashboard({
       deviceAction: (input) => {
@@ -155,11 +166,9 @@ describe("панель «Умный дом»", () => {
       },
     });
 
-    const card = (await screen.findByText("Розетка чайника")).closest("div")
-      ?.parentElement?.parentElement as HTMLElement;
-    const toggle = Array.from(card.querySelectorAll("button")).find((button) =>
-      button.textContent?.includes("Включить"),
-    )!;
+    const toggle = await screen.findByRole("switch", {
+      name: "Включить «Розетка чайника»",
+    });
     fireEvent.click(toggle);
 
     await waitFor(() => {
@@ -200,7 +209,7 @@ describe("панель «Умный дом»", () => {
     expect(calls[0]?.kind).toBe("scenario");
   });
 
-  it("меняет яркость через deviceAction", async () => {
+  it("держит карточку компактной и раскрывает параметры по кнопке", async () => {
     const calls: Array<{ deviceId: string; actions: unknown[] }> = [];
     renderDashboard({
       deviceAction: (input) => {
@@ -210,7 +219,12 @@ describe("панель «Умный дом»", () => {
     });
 
     await screen.findByText("Люстра");
-    const slider = screen.getByLabelText("Яркость");
+    expect(screen.getByText("Вкл · 40%")).toBeTruthy();
+    expect(screen.queryByLabelText("Яркость")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Параметры «Люстра»" }));
+
+    const slider = await screen.findByLabelText("Яркость");
     fireEvent.change(slider, { target: { value: "75" } });
     fireEvent.keyUp(slider, { key: "Enter" });
 
@@ -431,6 +445,9 @@ describe("панель «Умный дом»", () => {
       },
     });
 
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Параметры «Реле»" }),
+    );
     const checkbox = (await screen.findByLabelText("backlight")) as HTMLInputElement;
     expect(checkbox.checked).toBe(false);
     fireEvent.click(checkbox);
@@ -440,6 +457,117 @@ describe("панель «Умный дом»", () => {
         { deviceId: "dev-relay", actions: [{ kind: "toggle", instance: "backlight", value: true }] },
       ]);
     });
+  });
+
+  it("сворачивает комнату по заголовку и сохраняет выбор", async () => {
+    renderDashboard();
+    await screen.findByText("Люстра");
+
+    const header = sectionHeader(/^Кухня/);
+    expect(header.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(header);
+
+    await waitFor(() => {
+      expect(screen.queryByText("Люстра")).toBeNull();
+    });
+    expect(localStorage.getItem(COLLAPSED_KEY)).toContain("room:room");
+
+    fireEvent.click(sectionHeader(/^Кухня/));
+    expect(await screen.findByText("Люстра")).toBeTruthy();
+  });
+
+  it("сворачивает и разворачивает все секции одной кнопкой", async () => {
+    renderDashboard();
+    await screen.findByText("Люстра");
+
+    fireEvent.click(screen.getByRole("button", { name: "Свернуть всё" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Люстра")).toBeNull();
+    });
+    expect(screen.queryByText("Доброе утро")).toBeNull();
+    expect(screen.queryByText("Люстры кухни")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Развернуть всё" }));
+    expect(await screen.findByText("Люстра")).toBeTruthy();
+    expect(screen.getByText("Доброе утро")).toBeTruthy();
+  });
+
+  it("автоматически раскрывает свёрнутую комнату при поиске", async () => {
+    renderDashboard();
+    await screen.findByText("Люстра");
+
+    fireEvent.click(sectionHeader(/^Кухня/));
+    await waitFor(() => {
+      expect(screen.queryByText("Люстра")).toBeNull();
+    });
+
+    fireEvent.change(screen.getByLabelText("Поиск устройств"), {
+      target: { value: "Люстра" },
+    });
+
+    expect(await screen.findByText("Люстра")).toBeTruthy();
+    expect(sectionHeader(/^Кухня/).getAttribute("aria-expanded")).toBe("true");
+    expect(localStorage.getItem(COLLAPSED_KEY)).toContain("room:room");
+  });
+
+  it("фильтрует комнаты и сбрасывает выбор при смене дома", async () => {
+    const multi: SmartHomeSnapshot = {
+      ...snapshot,
+      households: [
+        { id: "hh", name: "Дом" },
+        { id: "hh2", name: "Дача" },
+      ],
+      rooms: [
+        { id: "room", name: "Кухня", householdId: "hh" },
+        { id: "room-2", name: "Спальня", householdId: "hh2" },
+      ],
+      groups: [],
+      scenarios: [],
+      devices: [
+        ...snapshot.devices,
+        {
+          id: "dev-dacha",
+          name: "Лампа на даче",
+          type: "devices.types.light",
+          category: "light",
+          roomId: "room-2",
+          householdId: "hh2",
+          groupIds: [],
+          capabilities: [{ kind: "on_off", retrievable: true, split: false, on: true }],
+          properties: [],
+          lastUpdated: null,
+        },
+      ],
+    };
+    renderDashboard({ snapshot: multi });
+    await screen.findByText("Лампа на даче");
+
+    fireEvent.click(screen.getByRole("button", { name: "Кухня 1" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Лампа на даче")).toBeNull();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Дача" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Кухня 1" })).toBeNull();
+    });
+    expect(screen.getByRole("button", { name: "Спальня 1" })).toBeTruthy();
+    expect(await screen.findByText("Лампа на даче")).toBeTruthy();
+    expect(screen.queryByText("Люстра")).toBeNull();
+  });
+
+  it("показывает пустое состояние вкладки «Избранное»", async () => {
+    renderDashboard();
+    await screen.findByText("Розетка чайника");
+
+    fireEvent.click(screen.getByRole("button", { name: "Избранное" }));
+
+    expect(
+      await screen.findByText(
+        "В избранном пока пусто. Нажмите на звёздочку на карточке устройства, группы или сценария.",
+      ),
+    ).toBeTruthy();
   });
 });
 

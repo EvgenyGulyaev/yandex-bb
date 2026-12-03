@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   COLOR_PRESETS,
+  capabilityColor,
   capabilityOf,
+  formatDeviceSummary,
   hexToRgb,
   hsvToRgb,
   isCapabilitiesActive,
@@ -42,6 +44,63 @@ describe("format", () => {
 
   it("содержит девять цветовых пресетов", () => {
     expect(COLOR_PRESETS).toHaveLength(9);
+  });
+});
+
+describe("formatDeviceSummary", () => {
+  it("собирает компактный статус включённой лампы", () => {
+    expect(
+      formatDeviceSummary({
+        capabilities: [
+          { kind: "on_off", retrievable: true, split: false, on: true },
+          { kind: "brightness", retrievable: true, value: 75, min: 1, max: 100, precision: 1 },
+          {
+            kind: "temperature_k",
+            retrievable: true,
+            value: 4000,
+            min: 2700,
+            max: 6500,
+          },
+        ],
+        properties: [],
+      }),
+    ).toBe("Вкл · 75% · 4000 K");
+  });
+
+  it("добавляет главное показание датчика", () => {
+    expect(
+      formatDeviceSummary({
+        capabilities: [{ kind: "on_off", retrievable: true, split: false, on: false }],
+        properties: [{ instance: "power", kind: "float", value: 1234, unit: "watt" }],
+      }),
+    ).toBe("Выкл · 1234 Вт");
+  });
+
+  it("помечает устройство без переключателя", () => {
+    expect(
+      formatDeviceSummary({
+        capabilities: [
+          { kind: "range", instance: "humidity", retrievable: true, value: 40, min: 0, max: 100, precision: 1, unit: "%" },
+        ],
+        properties: [],
+      }),
+    ).toBe("Без переключателя");
+  });
+});
+
+describe("capabilityColor", () => {
+  it("берёт RGB напрямую или конвертирует HSV", () => {
+    expect(
+      capabilityColor([
+        { kind: "color_rgb", retrievable: true, value: 0x112233 },
+      ]),
+    ).toBe(0x112233);
+    expect(
+      capabilityColor([
+        { kind: "color_hsv", retrievable: true, value: { h: 120, s: 100, v: 100 } },
+      ]),
+    ).toBe(0x00ff00);
+    expect(capabilityColor([])).toBeNull();
   });
 });
 
