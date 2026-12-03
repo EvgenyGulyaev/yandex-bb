@@ -133,7 +133,10 @@ export function StationCard({
           >
             {station.name}
           </p>
-          <p className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground" title={status}>
+          <p
+            className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground"
+            title={status}
+          >
             <span className="truncate">{status}</span>
             <span
               className={cn(
@@ -159,11 +162,11 @@ export function StationCard({
             </span>
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-border/60 bg-muted/40 p-0.5">
           <Button
             variant="ghost"
             size="icon"
-            className="size-7 text-muted-foreground hover:text-foreground"
+            className="size-7 rounded-full text-muted-foreground hover:bg-background hover:text-foreground"
             aria-label="Предыдущий трек"
             title="Предыдущий трек"
             disabled={pending}
@@ -174,7 +177,12 @@ export function StationCard({
           <Button
             variant="ghost"
             size="icon"
-            className="size-7 text-muted-foreground hover:text-foreground"
+            className={cn(
+              "size-7 rounded-full",
+              playing
+                ? "bg-violet-500 text-white hover:bg-violet-600"
+                : "text-muted-foreground hover:bg-background hover:text-foreground",
+            )}
             aria-label={playing ? "Пауза" : "Воспроизвести"}
             title={playing ? "Пауза" : "Воспроизвести"}
             disabled={pending}
@@ -185,7 +193,7 @@ export function StationCard({
           <Button
             variant="ghost"
             size="icon"
-            className="size-7 text-muted-foreground hover:text-foreground"
+            className="size-7 rounded-full text-muted-foreground hover:bg-background hover:text-foreground"
             aria-label="Следующий трек"
             title="Следующий трек"
             disabled={pending}
@@ -213,38 +221,11 @@ export function StationCard({
         </div>
       ) : null}
 
-      <form className="mt-2 flex flex-col gap-1.5" onSubmit={onSubmit}>
-        <div className="flex gap-1" role="group" aria-label="Режим отправки">
-          <button
-            type="button"
-            aria-pressed={mode === "say"}
-            title="Озвучить текст голосом Алисы на колонке (TTS)"
-            className={cn(
-              "rounded-md border px-2 py-0.5 text-[11px] transition-colors",
-              mode === "say"
-                ? "border-primary bg-primary text-primary-foreground"
-                : "border-border bg-card text-muted-foreground hover:text-foreground",
-            )}
-            onClick={() => setMode("say")}
-          >
-            Сказать
-          </button>
-          <button
-            type="button"
-            aria-pressed={mode === "cmd"}
-            title="Выполнить как голосовую команду Алисе (например: «включи музыку», «таймер 5 минут»)"
-            className={cn(
-              "rounded-md border px-2 py-0.5 text-[11px] transition-colors",
-              mode === "cmd"
-                ? "border-primary bg-primary text-primary-foreground"
-                : "border-border bg-card text-muted-foreground hover:text-foreground",
-            )}
-            onClick={() => setMode("cmd")}
-          >
-            Команда
-          </button>
-        </div>
-        <div className="flex items-center gap-1.5">
+      <form
+        className="mt-2.5 flex w-full flex-col rounded-xl border border-border/80 bg-background/70 p-2 transition-colors focus-within:border-ring"
+        onSubmit={onSubmit}
+      >
+        <div className="min-w-0 w-full">
           <VoiceInputTextarea
             value={text}
             onValueChange={setText}
@@ -257,17 +238,55 @@ export function StationCard({
                 : "Команда Алисе или надиктуйте…"
             }
             aria-label="Текст для Станции"
-            className="w-full min-h-[52px] resize-none rounded-xl border border-input bg-background px-2.5 py-1.5 text-xs placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+            className="block w-full min-h-[44px] resize-none border-0 bg-transparent p-0 text-xs leading-relaxed text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
             onKeyDown={onKeyDown}
           />
+        </div>
+        <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-border/50 pt-1.5">
+          <div
+            className="inline-flex items-center gap-0.5 rounded-lg bg-muted/70 p-0.5"
+            role="group"
+            aria-label="Режим отправки"
+          >
+            <button
+              type="button"
+              aria-pressed={mode === "say"}
+              title="Озвучить текст голосом Алисы на колонке (TTS)"
+              className={cn(
+                "rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
+                mode === "say"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+              onClick={() => setMode("say")}
+            >
+              Сказать
+            </button>
+            <button
+              type="button"
+              aria-pressed={mode === "cmd"}
+              title="Выполнить как голосовую команду Алисе (например: «включи музыку», «таймер 5 минут»)"
+              className={cn(
+                "rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
+                mode === "cmd"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+              onClick={() => setMode("cmd")}
+            >
+              Команда
+            </button>
+          </div>
           <Button
             type="submit"
-            size="icon"
-            variant="ghost"
-            className="size-8 shrink-0 text-muted-foreground hover:text-foreground"
+            size="sm"
+            variant={text.trim() !== "" && !voiceActive ? "default" : "ghost"}
+            className="h-7 gap-1.5 rounded-lg px-2.5 text-[11px]"
             aria-label="Отправить"
             title={
-              mode === "say" ? "Озвучить текст на Станции" : "Отправить команду Алисе"
+              mode === "say"
+                ? "Озвучить текст на Станции"
+                : "Отправить команду Алисе"
             }
             disabled={sending || voiceActive || text.trim() === ""}
           >
@@ -275,6 +294,7 @@ export function StationCard({
               name={sending ? "Loader2" : "Send"}
               className={cn("size-3.5", sending && "animate-spin")}
             />
+            <span>Отправить</span>
           </Button>
         </div>
       </form>

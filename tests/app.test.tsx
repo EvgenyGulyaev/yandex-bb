@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { RenderedSlot } from "@get-bb/plugin-sdk/testing/app";
+import { Icon } from "../components/ui/icon";
 import type {
   NotifySettings,
   SmartHomeSnapshot,
@@ -195,6 +196,32 @@ function sectionHeader(name: RegExp): HTMLElement {
 afterEach(() => {
   cleanup();
   localStorage.clear();
+});
+
+describe("Icon", () => {
+  it.each(["Speaker", "SkipBack", "SkipForward", "Send"])(
+    "рендерит локальный SVG для %s",
+    (name) => {
+      const { container } = render(<Icon name={name} className="size-4" />);
+
+      const svg = container.querySelector("svg");
+      expect(svg).not.toBeNull();
+      expect(svg?.getAttribute("viewBox")).toBe("0 0 24 24");
+      expect(svg?.getAttribute("stroke")).toBe("currentColor");
+      expect(container.querySelector("span")).toBeNull();
+    },
+  );
+
+  it("пробрасывает неизвестную иконку в experimental_Icon", () => {
+    const { container } = render(
+      <Icon name="alice-smart-home/yandex" className="size-4" />,
+    );
+
+    expect(container.querySelector("svg")).toBeNull();
+    expect(
+      container.querySelector('[data-icon="alice-smart-home/yandex"]'),
+    ).not.toBeNull();
+  });
 });
 
 describe("панель «Умный дом»", () => {
@@ -965,6 +992,24 @@ describe("панель «Умный дом»", () => {
       ),
     ).toBeTruthy();
   });
+  it("растягивает композер Станции на всю ширину карточки", async () => {
+    renderDashboard({
+      quasarConfigured: true,
+      realtimeConnected: true,
+      stations: [station],
+    });
+
+    const field = await screen.findByLabelText("Текст для Станции");
+    expect(field.className).toContain("w-full");
+
+    const wrapper = field.parentElement;
+    expect(wrapper?.className).toContain("w-full");
+
+    const form = wrapper?.closest("form");
+    expect(form?.className).toContain("w-full");
+    expect(form?.className).toContain("rounded-xl");
+  });
+
   it("рендерит Станции, управляет плеером и отправляет текст", async () => {
     const calls: Array<{ method: string; input: unknown }> = [];
     const slot = renderDashboard({
