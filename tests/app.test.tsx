@@ -1035,6 +1035,40 @@ describe("панель «Умный дом»", () => {
     });
   });
 
+  it("показывает подсказки title на ключевых элементах управления", async () => {
+    renderDashboard({
+      quasarConfigured: true,
+      realtimeConnected: true,
+      stations: [station],
+    });
+
+    await screen.findByText("Станция на кухне");
+
+    const toggle = screen.getByRole("switch", {
+      name: "Включить «Розетка чайника»",
+    });
+    expect(toggle.getAttribute("title")).toBe("Включить «Розетка чайника»");
+
+    const star = screen.getAllByRole("button", { name: "Добавить в избранное" })[0]!;
+    expect(star.getAttribute("title")).toBe("Добавить в избранное");
+
+    expect(screen.getByText("Wi-Fi").getAttribute("title")).toBe(
+      "Локальное подключение по Wi-Fi (Glagol): мгновенный плеер, громкость и текущий трек",
+    );
+    expect(screen.getByText("Realtime").getAttribute("title")).toBe(
+      "Подключён Quasar WebSocket: изменения состояния приходят мгновенно",
+    );
+    expect(screen.getByRole("button", { name: "Сказать" }).getAttribute("title")).toBe(
+      "Озвучить текст голосом Алисы на колонке (TTS)",
+    );
+    expect(screen.getByRole("button", { name: "Команда" }).getAttribute("title")).toBe(
+      "Выполнить как голосовую команду Алисе (например: «включи музыку», «таймер 5 минут»)",
+    );
+    expect(screen.getByRole("button", { name: "Пауза" }).getAttribute("title")).toBe(
+      "Пауза",
+    );
+  });
+
   it("исключает Станции из секции «Без управления»", async () => {
     const withStationDevice: SmartHomeSnapshot = {
       ...snapshot,

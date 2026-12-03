@@ -638,7 +638,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
 
             <div className="flex flex-wrap items-center gap-1.5">
               {state.realtimeConnected ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/[0.07] px-2.5 py-1 text-xs text-emerald-700 dark:text-emerald-200">
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/[0.07] px-2.5 py-1 text-xs text-emerald-700 dark:text-emerald-200" title="Подключён Quasar WebSocket: изменения состояния приходят мгновенно">
                   <span
                     aria-hidden
                     className="size-2 rounded-full bg-emerald-500"
@@ -669,6 +669,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
                 <button
                   type="button"
                   aria-pressed={lightChipActive}
+                  title="Показать только включённый свет (повторный клик сбрасывает фильтр)"
                   className={cn(
                     "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-colors",
                     lightChipActive
@@ -693,6 +694,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
                 <button
                   type="button"
                   aria-pressed={socketChipActive}
+                  title="Показать только включённые розетки и реле (повторный клик сбрасывает фильтр)"
                   className={cn(
                     "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-colors",
                     socketChipActive
@@ -717,6 +719,11 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
                 <button
                   type="button"
                   aria-pressed={showOffline}
+                  title={
+                    showOffline
+                      ? "Скрыть устройства не в сети"
+                      : "Показать скрытые оффлайн-устройства"
+                  }
                   className={cn(
                     "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-colors",
                     showOffline
@@ -794,6 +801,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
                     <button
                       type="button"
                       aria-label="Очистить поиск"
+                      title="Очистить поиск"
                       className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground transition-colors hover:text-foreground"
                       onClick={() => setSearch("")}
                     >
@@ -806,6 +814,11 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
                   size="sm"
                   variant="ghost"
                   className="h-7 gap-1 px-2 text-xs text-muted-foreground"
+                  title={
+                    allSectionsCollapsed
+                      ? "Развернуть все секции"
+                      : "Свернуть все секции"
+                  }
                   onClick={toggleAllSections}
                 >
                   <Icon
@@ -1070,6 +1083,11 @@ function RoomTabs({
             key={tab.id}
             type="button"
             aria-pressed={value === tab.id}
+            title={
+              activeCount > 0
+                ? `${tab.label} · включено ${activeCount}`
+                : tab.label
+            }
             className={cn(
               "inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs transition-colors",
               value === tab.id

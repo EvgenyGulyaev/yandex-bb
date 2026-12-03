@@ -119,7 +119,7 @@ export function StationCard({
           >
             {station.name}
           </p>
-          <p className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
+          <p className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground" title={status}>
             <span className="truncate">{status}</span>
             <span
               className={cn(
@@ -128,6 +128,11 @@ export function StationCard({
                   ? "border-emerald-500/35 bg-emerald-500/[0.08] text-emerald-700 dark:text-emerald-200"
                   : "border-border text-muted-foreground",
               )}
+              title={
+                local
+                  ? "Локальное подключение по Wi-Fi (Glagol): мгновенный плеер, громкость и текущий трек"
+                  : "Облачное подключение (Quasar): команды и озвучка через сервер Яндекса"
+              }
             >
               <span
                 aria-hidden
@@ -146,6 +151,7 @@ export function StationCard({
             size="icon"
             className="size-7 text-muted-foreground hover:text-foreground"
             aria-label="Предыдущий трек"
+            title="Предыдущий трек"
             disabled={pending}
             onClick={() => void runPlayer("prev")}
           >
@@ -156,6 +162,7 @@ export function StationCard({
             size="icon"
             className="size-7 text-muted-foreground hover:text-foreground"
             aria-label={playing ? "Пауза" : "Воспроизвести"}
+            title={playing ? "Пауза" : "Воспроизвести"}
             disabled={pending}
             onClick={() => void runPlayer(playing ? "pause" : "play")}
           >
@@ -166,6 +173,7 @@ export function StationCard({
             size="icon"
             className="size-7 text-muted-foreground hover:text-foreground"
             aria-label="Следующий трек"
+            title="Следующий трек"
             disabled={pending}
             onClick={() => void runPlayer("next")}
           >
@@ -196,6 +204,7 @@ export function StationCard({
           <button
             type="button"
             aria-pressed={mode === "say"}
+            title="Озвучить текст голосом Алисы на колонке (TTS)"
             className={cn(
               "rounded-md border px-2 py-0.5 text-[11px] transition-colors",
               mode === "say"
@@ -209,6 +218,7 @@ export function StationCard({
           <button
             type="button"
             aria-pressed={mode === "cmd"}
+            title="Выполнить как голосовую команду Алисе (например: «включи музыку», «таймер 5 минут»)"
             className={cn(
               "rounded-md border px-2 py-0.5 text-[11px] transition-colors",
               mode === "cmd"
@@ -236,6 +246,9 @@ export function StationCard({
             variant="ghost"
             className="size-8 shrink-0 text-muted-foreground hover:text-foreground"
             aria-label="Отправить"
+            title={
+              mode === "say" ? "Озвучить текст на Станции" : "Отправить команду Алисе"
+            }
             disabled={sending || text.trim() === ""}
           >
             <Icon

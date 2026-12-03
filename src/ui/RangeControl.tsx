@@ -25,6 +25,7 @@ export interface RangeControlProps {
   disabled?: boolean;
   variant?: "default" | "capsule";
   tone?: "amber" | "violet";
+  tooltip?: string;
   onCommit(value: number): void;
 }
 
@@ -39,6 +40,7 @@ export function RangeControl({
   disabled = false,
   variant = "default",
   tone = "amber",
+  tooltip,
   onCommit,
 }: RangeControlProps) {
   const id = useId();
@@ -91,6 +93,7 @@ export function RangeControl({
           capsule.shell,
           disabled && "opacity-60",
         )}
+        title={tooltip ?? `Потяните или кликните, чтобы изменить: ${label}`}
       >
         <div
           aria-hidden

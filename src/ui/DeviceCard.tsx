@@ -81,6 +81,7 @@ export function DeviceCard({
               "cursor-pointer transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
             )}
             aria-label={`Переключить «${device.name}»`}
+            title={isOn ? `Выключить «${device.name}»` : `Включить «${device.name}»`}
             disabled={pending}
             onClick={() => {
               void run([{ kind: "on_off", on: !isOn }]);
@@ -93,7 +94,10 @@ export function DeviceCard({
           <p className="truncate text-[13px] font-medium leading-tight" title={device.name}>
             {device.name}
           </p>
-          <p className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
+          <p
+            className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground"
+            title={offline ? "Устройство не отвечает или обесточено" : summary}
+          >
             {offline ? (
               <>
                 <Icon name="WifiOff" className="size-3 shrink-0" />
@@ -114,6 +118,7 @@ export function DeviceCard({
                   <span
                     aria-hidden
                     className="size-2 shrink-0 rounded-full border border-border"
+                    title="Текущий цвет"
                     style={{ backgroundColor: rgbToHex(color) }}
                   />
                 )}
@@ -139,6 +144,11 @@ export function DeviceCard({
               className="size-7 text-muted-foreground hover:text-foreground"
               aria-expanded={expanded}
               aria-label={`Параметры «${device.name}»`}
+              title={
+                expanded
+                  ? "Свернуть параметры"
+                  : "Дополнительные параметры: температура, цвет, режимы"
+              }
               onClick={() => setExpanded((previous) => !previous)}
             >
               <Icon
@@ -269,6 +279,7 @@ export function PowerToggle({
       role="switch"
       aria-checked={on}
       aria-label={accessibleLabel}
+      title={accessibleLabel}
       disabled={pending}
       className={cn(
         "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-transparent transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60",
@@ -319,6 +330,7 @@ export function StarButton({
       )}
       aria-pressed={active}
       aria-label={active ? "Убрать из избранного" : "Добавить в избранное"}
+      title={active ? "Убрать из избранного" : "Добавить в избранное"}
       onClick={onClick}
     >
       <Icon name="Star" className={cn("size-3.5", active && "fill-current")} />

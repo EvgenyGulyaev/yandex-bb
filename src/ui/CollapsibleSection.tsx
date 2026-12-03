@@ -40,6 +40,7 @@ export function CollapsibleSection({
           <button
             type="button"
             aria-expanded={!collapsed}
+            title={collapsed ? `Развернуть «${title}»` : `Свернуть «${title}»`}
             className="flex min-w-0 flex-1 items-center gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             onClick={onToggle}
           >
@@ -58,6 +59,11 @@ export function CollapsibleSection({
                     ? "border-primary/40 bg-primary/10 text-primary"
                     : "border-border text-muted-foreground",
                 )}
+                title={
+                  highlighted && count !== undefined
+                    ? `Включено ${activeCount} из ${count}`
+                    : `Всего: ${count}`
+                }
               >
                 {badge}
               </span>

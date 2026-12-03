@@ -950,22 +950,23 @@ export function createPlugin(deps: PluginDeps = {}) {
           );
           quasarLocalStations = manager.connectedCount;
         }
-        const stations = speakers.map((speaker) => ({
-          id: speaker.id,
-          quasarId: speaker.quasarId,
-          platform: speaker.platform,
-          name: speaker.name,
-          roomId: speaker.roomId,
-          householdId: speaker.householdId,
-          online: speaker.online,
-          mode: manager?.isConnected(speaker.quasarId)
-            ? ("local" as const)
-            : ("cloud" as const),
-          player:
-            manager?.getPlayerState(speaker.quasarId) ??
-            quasarPlayerStates.get(speaker.quasarId) ??
-            emptyPlayerState(),
-        }));
+        const stations = speakers.map((speaker) => {
+          const local = manager?.isConnected(speaker.quasarId) === true;
+          return {
+            id: speaker.id,
+            quasarId: speaker.quasarId,
+            platform: speaker.platform,
+            name: speaker.name,
+            roomId: speaker.roomId,
+            householdId: speaker.householdId,
+            online: local ? true : speaker.online,
+            mode: local ? ("local" as const) : ("cloud" as const),
+            player:
+              manager?.getPlayerState(speaker.quasarId) ??
+              quasarPlayerStates.get(speaker.quasarId) ??
+              emptyPlayerState(),
+          };
+        });
         return {
           quasarConfigured: true,
           realtimeConnected: quasarRealtimeConnected,

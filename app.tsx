@@ -33,6 +33,7 @@ function SmartHomeHeaderActions(_props: PluginNavPanelProps) {
         size="icon"
         className="size-8 text-muted-foreground hover:text-foreground"
         aria-label="Обновить"
+        title="Обновить состояние устройств"
         disabled={spinning}
         onClick={onRefresh}
       >
@@ -43,6 +44,7 @@ function SmartHomeHeaderActions(_props: PluginNavPanelProps) {
         size="icon"
         className="size-8 text-muted-foreground hover:text-foreground"
         aria-label="Настройки"
+        title="Настройки плагина «Умный дом»"
         onClick={() => navigate.experimental_toSettings()}
       >
         <Icon name="Settings" className="size-4" />

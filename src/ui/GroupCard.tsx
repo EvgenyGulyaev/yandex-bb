@@ -75,6 +75,7 @@ export function GroupCard({
               "cursor-pointer transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
             )}
             aria-label={`Переключить «${group.name}»`}
+            title={isOn ? `Выключить группу «${group.name}»` : `Включить группу «${group.name}»`}
             disabled={pending}
             onClick={() => {
               void run([{ kind: "on_off", on: !isOn }]);
@@ -87,7 +88,7 @@ export function GroupCard({
           <p className="truncate text-[13px] font-medium leading-tight" title={group.name}>
             {group.name}
           </p>
-          <p className="flex min-w-0 items-center gap-1 truncate text-[11px] text-muted-foreground">
+          <p className="flex min-w-0 items-center gap-1 truncate text-[11px] text-muted-foreground" title={summary}>
             {onOff === undefined ? null : (
               <span
                 aria-hidden
@@ -122,6 +123,11 @@ export function GroupCard({
               className="size-7 text-muted-foreground hover:text-foreground"
               aria-expanded={expanded}
               aria-label={`Параметры «${group.name}»`}
+              title={
+                expanded
+                  ? "Свернуть параметры группы"
+                  : "Параметры группы: температура, цвет, режимы"
+              }
               onClick={() => setExpanded((previous) => !previous)}
             >
               <Icon

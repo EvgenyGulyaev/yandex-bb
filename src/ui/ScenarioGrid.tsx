@@ -80,6 +80,7 @@ export function ScenarioGrid({
               variant="ghost"
               size="sm"
               className="h-9 min-w-0 flex-1 justify-start gap-2 rounded-lg px-1.5"
+              title={`Запустить сценарий «${scenario.name}»`}
               disabled={pendingId !== null}
               onClick={() => {
                 void runScenario(scenario);
