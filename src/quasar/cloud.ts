@@ -29,7 +29,9 @@ export interface QuasarSpeakerInfo {
   platform: string;
   name: string;
   roomId: string | null;
+  roomName: string | null;
   householdId: string | null;
+  householdName: string | null;
   online: boolean;
 }
 
@@ -67,6 +69,8 @@ export class QuasarCloudClient {
     const speakers: QuasarSpeakerInfo[] = [];
     const onlineByDeviceId = new Map<string, boolean>();
     const seenDeviceIds = new Set<string>();
+    const roomNameById = new Map<string, string>();
+    const householdNameById = new Map<string, string>();
 
     const addDevice = async (
       entry: unknown,
@@ -96,21 +100,31 @@ export class QuasarCloudClient {
       if (info === null) return;
       const id = rawId ?? info.quasarId;
       if (!fromHousehold) onlineByDeviceId.set(id, online);
+      const roomId =
+        referenceId(device.room) ??
+        asString(device.room_id) ??
+        roomByDeviceId.get(id) ??
+        null;
+      const householdId =
+        referenceId(device.household) ??
+        asString(device.household_id) ??
+        asString(device.householdId) ??
+        fallbackHouseholdId;
       speakers.push({
         id,
         quasarId: info.quasarId,
         platform: info.platform,
         name: asString(device.name) ?? id,
-        roomId:
-          referenceId(device.room) ??
-          asString(device.room_id) ??
-          roomByDeviceId.get(id) ??
-          null,
-        householdId:
-          referenceId(device.household) ??
-          asString(device.household_id) ??
-          asString(device.householdId) ??
-          fallbackHouseholdId,
+        roomId,
+        roomName:
+          roomId === null
+            ? null
+            : (roomNameById.get(roomId) ?? asString(device.room_name) ?? null),
+        householdId,
+        householdName:
+          householdId === null
+            ? null
+            : (householdNameById.get(householdId) ?? null),
         online,
       });
     };
@@ -119,13 +133,22 @@ export class QuasarCloudClient {
       const house = asRecord(houseEntry);
       if (house === null) continue;
       const houseId = asString(house.id);
+      const houseName = asString(house.name);
+      if (houseId !== null && houseName !== null) {
+        householdNameById.set(houseId, houseName);
+      }
       const roomByDeviceId = new Map<string, string>();
       for (const roomEntry of asArray(house.rooms)) {
         const room = asRecord(roomEntry);
         if (room === null) continue;
         const roomId = asString(room.id);
         if (roomId === null) continue;
-        for (const roomDevice of asArray(room.devices)) {
+        const roomName = asString(room.name);
+        if (roomName !== null) roomNameById.set(roomId, roomName);
+        for (const roomDevice of [
+          ...asArray(room.items),
+          ...asArray(room.devices),
+        ]) {
           const deviceId =
             asString(asRecord(roomDevice)?.id) ?? asString(roomDevice);
           if (deviceId !== null) roomByDeviceId.set(deviceId, roomId);

@@ -261,6 +261,7 @@ export function ConnectionSettingsSection() {
                 {stations.map((station) => (
                   <option key={station.id} value={station.id}>
                     {station.name}
+                    {station.roomName ? ` — ${station.roomName}` : ""}
                   </option>
                 ))}
               </select>

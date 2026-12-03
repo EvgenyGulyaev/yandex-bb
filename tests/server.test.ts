@@ -1350,11 +1350,47 @@ describe("CLI bb alice-smart-home", () => {
       {
         id: "iot-station-1",
         name: "Станция",
+        roomName: null,
         online: true,
         mode: "cloud",
       },
     ]);
     expect(result.stderr).toBe("");
+  });
+
+  it("stations подтягивает комнату из снимка и показывает её в выводе", async () => {
+    const quasar = mockQuasarFetch();
+    const { host } = await load({
+      settings: { oauthToken: TOKEN, quasarCookie: QUASAR_COOKIE },
+      ...quasarStubs(),
+      quasarFetch: quasar,
+    });
+
+    await host.harness.behavior.callRpc("getSnapshot", { force: true });
+
+    const stations = (await host.harness.behavior.callRpc("getStations")) as {
+      stations: { id: string; roomName: string | null; householdName: string | null }[];
+    };
+    expect(stations.stations[0]).toMatchObject({
+      id: "iot-station-1",
+      roomName: "Кухня",
+      householdName: "Дом",
+    });
+
+    const text = await host.harness.behavior.runCli(["stations"]);
+    expect(text.exitCode).toBe(0);
+    expect(text.stdout).toBe("iot-station-1\tСтанция (Кухня)\tonline\tcloud");
+
+    const json = await host.harness.behavior.runCli(["stations", "--json"]);
+    expect(JSON.parse(json.stdout)).toEqual([
+      {
+        id: "iot-station-1",
+        name: "Станция",
+        roomName: "Кухня",
+        online: true,
+        mode: "cloud",
+      },
+    ]);
   });
 
   it("stations без cookie подсказывает настроить плагин", async () => {

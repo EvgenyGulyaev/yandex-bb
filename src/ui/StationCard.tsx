@@ -14,6 +14,7 @@ type CommandResult = { ok: boolean; error?: string };
 
 export interface StationCardProps {
   station: SmartHomeStation;
+  roomLabel?: string | null;
   onPlayer(
     action: StationPlayerAction,
     volume?: number,
@@ -24,6 +25,7 @@ export interface StationCardProps {
 
 export function StationCard({
   station,
+  roomLabel,
   onPlayer,
   onSay,
   onCommand,
@@ -39,6 +41,7 @@ export function StationCard({
   const showVolume = volume !== null || station.mode === "local";
   const status = statusLine(station);
   const local = station.mode === "local";
+  const resolvedRoom = roomLabel ?? station.roomName ?? null;
 
   const runPlayer = async (
     action: StationPlayerAction,
@@ -127,17 +130,35 @@ export function StationCard({
           <Icon name="Speaker" className="size-4" />
         </div>
         <div className="min-w-0 flex-1">
-          <p
-            className="truncate text-[13px] font-medium leading-tight"
-            title={station.name}
-          >
-            {station.name}
-          </p>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <p
+              className="truncate text-[13px] font-medium leading-tight"
+              title={station.name}
+            >
+              {station.name}
+            </p>
+            {resolvedRoom === null ? null : (
+              <span
+                className="inline-flex shrink-0 items-center rounded-md border border-border/80 bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium text-foreground"
+                title={`Комната: ${resolvedRoom}`}
+              >
+                {resolvedRoom}
+              </span>
+            )}
+          </div>
           <p
             className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground"
             title={status}
           >
             <span className="truncate">{status}</span>
+            {!station.online && !local ? (
+              <span
+                className="inline-flex shrink-0 items-center rounded-full border border-amber-500/40 bg-amber-500/[0.08] px-1.5 text-[10px] text-amber-700 dark:text-amber-200"
+                title="Станция не в сети — команды и озвучка могут не дойти"
+              >
+                Оффлайн
+              </span>
+            ) : null}
             <span
               className={cn(
                 "inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 text-[10px]",

@@ -952,13 +952,32 @@ export function createPlugin(deps: PluginDeps = {}) {
         }
         const stations = speakers.map((speaker) => {
           const local = manager?.isConnected(speaker.quasarId) === true;
+          const snapshotDevice = cachedSnapshot?.devices.find(
+            (device) => device.id === speaker.id,
+          );
+          const roomId = speaker.roomId ?? snapshotDevice?.roomId ?? null;
+          const householdId =
+            speaker.householdId ?? snapshotDevice?.householdId ?? null;
           return {
             id: speaker.id,
             quasarId: speaker.quasarId,
             platform: speaker.platform,
             name: speaker.name,
-            roomId: speaker.roomId,
-            householdId: speaker.householdId,
+            roomId,
+            roomName:
+              speaker.roomName ??
+              (roomId === null
+                ? null
+                : (cachedSnapshot?.rooms.find((room) => room.id === roomId)
+                    ?.name ?? null)),
+            householdId,
+            householdName:
+              speaker.householdName ??
+              (householdId === null
+                ? null
+                : (cachedSnapshot?.households.find(
+                    (household) => household.id === householdId,
+                  )?.name ?? null)),
             online: local ? true : speaker.online,
             mode: local ? ("local" as const) : ("cloud" as const),
             player:
@@ -1024,6 +1043,7 @@ export function createPlugin(deps: PluginDeps = {}) {
       const list = result.stations.slice(0, 50).map((station) => ({
         id: station.id,
         name: station.name,
+        roomName: station.roomName,
         online: station.online,
         mode: station.mode,
       }));
@@ -1035,9 +1055,9 @@ export function createPlugin(deps: PluginDeps = {}) {
       }
       const lines = list.map(
         (station) =>
-          `${station.id}\t${station.name}\t${
-            station.online ? "online" : "offline"
-          }\t${station.mode}`,
+          `${station.id}\t${station.name}${
+            station.roomName ? ` (${station.roomName})` : ""
+          }\t${station.online ? "online" : "offline"}\t${station.mode}`,
       );
       return { exitCode: 0, stdout: lines.join("\n") };
     }

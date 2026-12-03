@@ -7,6 +7,7 @@ import type {
   SmartHomeAction,
   SmartHomeCapability,
   SmartHomeDevice,
+  SmartHomeStation,
 } from "../shared/schema";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -59,6 +60,19 @@ function isReadonlyDevice(device: SmartHomeDevice): boolean {
   return (
     device.capabilities.length === 0 &&
     !device.properties.some((property) => property.value !== null)
+  );
+}
+
+function stationRoomLabel(
+  station: SmartHomeStation,
+  roomDisplayNameById: Map<string, string>,
+): string | null {
+  return (
+    (station.roomId === null
+      ? null
+      : (roomDisplayNameById.get(station.roomId) ?? null)) ??
+    station.roomName ??
+    null
   );
 }
 
@@ -439,7 +453,10 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
       } else if (roomFilter !== "all" && station.roomId !== roomFilter) {
         return false;
       }
-      if (!matchesSearch(station.name)) return false;
+      if (!matchesSearch(station.name)) {
+        const roomLabel = stationRoomLabel(station, roomDisplayNameById);
+        if (roomLabel === null || !matchesSearch(roomLabel)) return false;
+      }
       return true;
     });
   }, [
@@ -448,6 +465,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
     effectiveHouseholdFilter,
     roomFilter,
     term,
+    roomDisplayNameById,
   ]);
 
   const playingStations = filteredStations.filter(
@@ -886,6 +904,10 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
                     <StationCard
                       key={station.id}
                       station={station}
+                      roomLabel={stationRoomLabel(
+                        station,
+                        roomDisplayNameById,
+                      )}
                       onPlayer={(action, volume) =>
                         rpc.call(
                           "stationPlayer",

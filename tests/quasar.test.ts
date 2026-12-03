@@ -264,7 +264,9 @@ describe("QuasarCloudClient", () => {
         platform: "yandexstation",
         name: "Станция",
         roomId: "room-1",
+        roomName: null,
         householdId: "hh-1",
+        householdName: null,
         online: true,
       },
     ]);
@@ -284,7 +286,18 @@ describe("QuasarCloudClient", () => {
               {
                 id: "hh-1",
                 name: "Дом",
-                rooms: [{ id: "room-2", devices: [{ id: "iot-station-2" }] }],
+                rooms: [
+                  {
+                    id: "room-2",
+                    name: "Спальня",
+                    devices: [{ id: "iot-station-2" }],
+                  },
+                  {
+                    id: "room-3",
+                    name: "Кухня",
+                    items: [{ id: "iot-station-3" }],
+                  },
+                ],
                 all: [
                   {
                     id: "iot-station",
@@ -306,6 +319,15 @@ describe("QuasarCloudClient", () => {
                     name: "Мини",
                     type: "devices.types.smart_speaker.yandex.station.mini",
                     state: "offline",
+                  },
+                  {
+                    id: "iot-station-3",
+                    name: "Станция Макс",
+                    type: "devices.types.smart_speaker.yandex.station.max",
+                    quasar_info: {
+                      device_id: "q3",
+                      platform: "yandexstation_2",
+                    },
                   },
                 ],
                 unconfigured_devices: [{ id: "iot-station", name: "Дубликат" }],
@@ -333,7 +355,9 @@ describe("QuasarCloudClient", () => {
         platform: "yandexstation",
         name: "Станция",
         roomId: null,
+        roomName: null,
         householdId: "hh-1",
+        householdName: "Дом",
         online: true,
       },
       {
@@ -342,8 +366,21 @@ describe("QuasarCloudClient", () => {
         platform: "yandexstation_2",
         name: "Мини",
         roomId: "room-2",
+        roomName: "Спальня",
         householdId: "hh-1",
+        householdName: "Дом",
         online: false,
+      },
+      {
+        id: "iot-station-3",
+        quasarId: "q3",
+        platform: "yandexstation_2",
+        name: "Станция Макс",
+        roomId: "room-3",
+        roomName: "Кухня",
+        householdId: "hh-1",
+        householdName: "Дом",
+        online: true,
       },
     ]);
     expect(result.onlineByDeviceId.get("iot-station-2")).toBe(false);

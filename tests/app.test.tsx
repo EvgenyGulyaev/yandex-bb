@@ -93,7 +93,9 @@ const station: SmartHomeStation = {
   platform: "yandexstation",
   name: "Станция на кухне",
   roomId: "room",
+  roomName: "Кухня",
   householdId: "hh",
+  householdName: "Дом",
   online: true,
   mode: "local",
   player: {
@@ -992,6 +994,41 @@ describe("панель «Умный дом»", () => {
       ),
     ).toBeTruthy();
   });
+  it("показывает комнату Станции заметным бейджем", async () => {
+    renderDashboard({
+      quasarConfigured: true,
+      stations: [station],
+    });
+
+    expect(await screen.findByText("Станция на кухне")).toBeTruthy();
+    const badges = screen
+      .getAllByText("Кухня")
+      .filter((element) => element.getAttribute("title") === "Комната: Кухня");
+    expect(badges).toHaveLength(1);
+  });
+
+  it("находит Станцию по названию комнаты", async () => {
+    renderDashboard({
+      quasarConfigured: true,
+      stations: [{ ...station, id: "iot-station-2", name: "Колонка" }],
+    });
+
+    await screen.findByText("Колонка");
+    fireEvent.change(screen.getByLabelText("Поиск устройств"), {
+      target: { value: "кухня" },
+    });
+    await waitFor(() => {
+      expect(screen.queryByText("Колонка")).toBeTruthy();
+    });
+
+    fireEvent.change(screen.getByLabelText("Поиск устройств"), {
+      target: { value: "спальня" },
+    });
+    await waitFor(() => {
+      expect(screen.queryByText("Колонка")).toBeNull();
+    });
+  });
+
   it("растягивает композер Станции на всю ширину карточки", async () => {
     renderDashboard({
       quasarConfigured: true,
@@ -1261,6 +1298,12 @@ describe("секция настроек", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Проверить Quasar/ }));
     expect(
       await screen.findByText("Подключено: 1 Станций (1 локально по Wi-Fi)"),
+    ).toBeTruthy();
+
+    expect(
+      await screen.findByRole("option", {
+        name: "Станция на кухне — Кухня",
+      }),
     ).toBeTruthy();
 
     fireEvent.change(await screen.findByLabelText("Станция для уведомлений"), {
