@@ -2,11 +2,17 @@ import { useMemo, useState } from "react";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
-import type { DeviceCategory, SmartHomeAction, SmartHomeDevice } from "../shared/schema";
+import type {
+  DeviceCategory,
+  SmartHomeAction,
+  SmartHomeCapability,
+  SmartHomeDevice,
+} from "../shared/schema";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { groupCapabilities, isCapabilitiesActive } from "./format";
 import { OAuthGuide } from "./OAuthSetupCard";
 import { ScenarioGrid } from "./ScenarioGrid";
 import { DeviceCard, CardSection } from "./DeviceCard";
@@ -15,6 +21,7 @@ import { useSmartHome } from "./use-smart-home";
 
 type RoomFilter = string | "all" | "favorites" | "no-room";
 type CategoryFilter = "all" | "light" | "socket" | "other";
+type StateFilter = "all" | "active" | "inactive";
 
 const CATEGORY_FILTERS: Array<{ id: CategoryFilter; label: string }> = [
   { id: "all", label: "Все" },
@@ -23,12 +30,19 @@ const CATEGORY_FILTERS: Array<{ id: CategoryFilter; label: string }> = [
   { id: "other", label: "Прочие" },
 ];
 
+const STATE_FILTERS: Array<{ id: StateFilter; label: string }> = [
+  { id: "all", label: "Все" },
+  { id: "active", label: "Активные" },
+  { id: "inactive", label: "Неактивные" },
+];
+
 export function SmartHomePage(_props: PluginNavPanelProps) {
   const navigate = useBbNavigate();
   const { rpc, state, loading, refreshing, refresh, retry, refreshSilent, toggleFavorite } =
     useSmartHome();
   const [roomFilter, setRoomFilter] = useState<RoomFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
+  const [stateFilter, setStateFilter] = useState<StateFilter>("all");
   const [householdFilter, setHouseholdFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
 
@@ -74,7 +88,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
     return map;
   }, [snapshot]);
 
-  const filteredDevices = useMemo(() => {
+  const baseDevices = useMemo(() => {
     const devices = snapshot?.devices ?? [];
     const term = search.trim().toLowerCase();
     return devices.filter((device) => {
@@ -96,6 +110,22 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
     favoriteSets,
     state.showOtherDevices,
   ]);
+
+  const deviceStateCounts = useMemo(() => {
+    let active = 0;
+    for (const device of baseDevices) {
+      if (isCapabilitiesActive(device.capabilities)) active += 1;
+    }
+    return { active, inactive: baseDevices.length - active };
+  }, [baseDevices]);
+
+  const filteredDevices = useMemo(
+    () =>
+      baseDevices.filter((device) =>
+        matchesStateFilter(device.capabilities, stateFilter),
+      ),
+    [baseDevices, stateFilter],
+  );
 
   const groupedByRoom = useMemo(() => {
     const groups = new Map<string, SmartHomeDevice[]>();
@@ -140,6 +170,14 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
         return false;
       }
       if (term !== "" && !group.name.toLowerCase().includes(term)) return false;
+      if (
+        !matchesStateFilter(
+          groupCapabilities(group, snapshot?.devices ?? []),
+          stateFilter,
+        )
+      ) {
+        return false;
+      }
       if (categoryFilter === "all") return true;
       if (categoryFilter === "other") return group.category === "other";
       return matchesCategoryId(group.category, categoryFilter);
@@ -148,6 +186,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
     snapshot,
     search,
     categoryFilter,
+    stateFilter,
     householdFilter,
     roomFilter,
     favoriteSets,
@@ -233,6 +272,24 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
                     </button>
                   ))}
                 </div>
+                <div className="flex flex-wrap gap-1">
+                  {STATE_FILTERS.map((filter) => (
+                    <button
+                      key={filter.id}
+                      type="button"
+                      aria-pressed={stateFilter === filter.id}
+                      className={cn(
+                        "rounded-md border px-2 py-1 text-xs transition-colors",
+                        stateFilter === filter.id
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border bg-card text-muted-foreground hover:text-foreground",
+                      )}
+                      onClick={() => setStateFilter(filter.id)}
+                    >
+                      {stateFilterLabel(filter, deviceStateCounts)}
+                    </button>
+                  ))}
+                </div>
                 <div className="relative min-w-40 flex-1">
                   <Icon
                     name="Search"
@@ -296,6 +353,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
                 onReset={() => {
                   setRoomFilter("all");
                   setCategoryFilter("all");
+                  setStateFilter("all");
                   setSearch("");
                 }}
               />
@@ -485,4 +543,22 @@ function matchesCategoryId(category: DeviceCategory, filter: CategoryFilter): bo
   }
   if (filter === "other") return category === "other";
   return category === "light";
+}
+
+function matchesStateFilter(
+  capabilities: SmartHomeCapability[],
+  filter: StateFilter,
+): boolean {
+  if (filter === "all") return true;
+  const active = isCapabilitiesActive(capabilities);
+  return filter === "active" ? active : !active;
+}
+
+function stateFilterLabel(
+  filter: { id: StateFilter; label: string },
+  counts: { active: number; inactive: number },
+): string {
+  if (filter.id === "active") return `${filter.label} (${counts.active})`;
+  if (filter.id === "inactive") return `${filter.label} (${counts.inactive})`;
+  return filter.label;
 }

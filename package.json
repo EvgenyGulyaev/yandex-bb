@@ -16,7 +16,10 @@
     "name": "Умный дом",
     "description": "Управление устройствами и сценариями Умного дома с Алисой (свет, розетки, группы, сценарии).",
     "branding": {
-      "icon": "Home"
+      "icon": "./assets/icon.svg",
+      "experimental_icons": {
+        "yandex": "./assets/icon.svg"
+      }
     },
     "server": "./server.ts",
     "app": "./app.tsx",

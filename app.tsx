@@ -55,7 +55,7 @@ export default definePluginApp((app) => {
   app.slots.navPanel({
     id: "home",
     title: "Умный дом",
-    icon: "Home",
+    icon: "alice-smart-home/yandex",
     path: "home",
     component: SmartHomePage,
     headerContent: SmartHomeHeaderActions,

@@ -314,6 +314,59 @@ describe("панель «Умный дом»", () => {
     expect(screen.getByText("Ночь")).toBeTruthy();
   });
 
+  it("фильтрует устройства и группы по состоянию", async () => {
+    renderDashboard();
+    await screen.findByText("Розетка чайника");
+
+    expect(screen.getByRole("button", { name: "Активные (1)" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Неактивные (1)" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Активные (1)" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Розетка чайника")).toBeNull();
+    });
+    expect(screen.getAllByText("Люстра").length).toBeGreaterThan(0);
+    expect(screen.getByText("Люстры кухни")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Неактивные (1)" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Люстра")).toBeNull();
+    });
+    expect(screen.getByText("Розетка чайника")).toBeTruthy();
+    expect(screen.queryByText("Люстры кухни")).toBeNull();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Все" })[2]!);
+    await waitFor(() => {
+      expect(screen.getByText("Люстра")).toBeTruthy();
+    });
+    expect(screen.getByText("Розетка чайника")).toBeTruthy();
+    expect(screen.getByText("Люстры кухни")).toBeTruthy();
+  });
+
+  it("сбрасывает фильтр состояния вместе с остальными фильтрами", async () => {
+    renderDashboard();
+    await screen.findByText("Розетка чайника");
+
+    fireEvent.click(screen.getByRole("button", { name: "Активные (1)" }));
+    fireEvent.change(screen.getByLabelText("Поиск устройств"), {
+      target: { value: "розетка" },
+    });
+    expect(
+      await screen.findByText("Ничего не найдено по текущим фильтрам."),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Сбросить фильтры/ }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Розетка чайника")).toBeTruthy();
+    });
+    expect(screen.getByText("Люстра")).toBeTruthy();
+    expect(screen.getByText("Люстры кухни")).toBeTruthy();
+    expect(
+      screen.getAllByRole("button", { name: "Все" })[2]?.getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
   it("показывает баннер ошибки и повторяет запрос", async () => {
     const slot = renderSlot(panel, { subPath: "" }, {
       rpc: {

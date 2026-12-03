@@ -4,6 +4,7 @@ import {
   capabilityOf,
   hexToRgb,
   hsvToRgb,
+  isCapabilitiesActive,
   rgbToHex,
   rgbToHsv,
   sceneLabel,
@@ -41,6 +42,35 @@ describe("format", () => {
 
   it("содержит девять цветовых пресетов", () => {
     expect(COLOR_PRESETS).toHaveLength(9);
+  });
+});
+
+describe("isCapabilitiesActive", () => {
+  it("активно только при on_off с on === true", () => {
+    expect(
+      isCapabilitiesActive([
+        { kind: "on_off", retrievable: true, split: false, on: true },
+      ]),
+    ).toBe(true);
+  });
+
+  it("выключенное, неизвестное и отсутствующее on_off считаются неактивными", () => {
+    expect(
+      isCapabilitiesActive([
+        { kind: "on_off", retrievable: true, split: false, on: false },
+      ]),
+    ).toBe(false);
+    expect(
+      isCapabilitiesActive([
+        { kind: "on_off", retrievable: true, split: false, on: null },
+      ]),
+    ).toBe(false);
+    expect(isCapabilitiesActive([])).toBe(false);
+    expect(
+      isCapabilitiesActive([
+        { kind: "brightness", retrievable: true, value: 50, min: 1, max: 100, precision: 1 },
+      ]),
+    ).toBe(false);
   });
 });
 

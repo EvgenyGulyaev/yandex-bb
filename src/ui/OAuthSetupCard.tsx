@@ -34,7 +34,7 @@ export function OAuthGuide({ onOpenSettings, showSettingsButton = true }: OAuthG
     <div className="flex flex-col gap-4 rounded-lg border border-border bg-card p-4">
       <div className="flex items-start gap-3">
         <div className="flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-muted text-muted-foreground">
-          <Icon name="Home" className="size-5" />
+          <Icon name="alice-smart-home/yandex" className="size-5" />
         </div>
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold">Подключите Умный дом с Алисой</h2>

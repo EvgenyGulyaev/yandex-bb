@@ -72,6 +72,10 @@ export function capabilityOf<K extends SmartHomeCapability["kind"]>(
   );
 }
 
+export function isCapabilitiesActive(capabilities: SmartHomeCapability[]): boolean {
+  return capabilityOf(capabilities, "on_off")?.on === true;
+}
+
 export function groupCapabilities(
   group: SmartHomeGroup,
   devices: SmartHomeDevice[],
