@@ -25,6 +25,7 @@ import { OAuthGuide } from "./OAuthSetupCard";
 import { ScenarioGrid } from "./ScenarioGrid";
 import { DeviceCard, PowerToggle } from "./DeviceCard";
 import { GroupCard } from "./GroupCard";
+import { StationCard } from "./StationCard";
 import { useSmartHome } from "./use-smart-home";
 
 type RoomFilter = string | "all" | "favorites" | "no-room";
@@ -46,6 +47,7 @@ const STATE_FILTERS: Array<{ id: StateFilter; label: string }> = [
 
 const SCENARIOS_SECTION = "scenarios";
 const GROUPS_SECTION = "groups";
+const STATIONS_SECTION = "stations";
 const DEVICES_SECTION = "devices";
 const READONLY_SECTION = "readonly";
 
@@ -241,6 +243,11 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
     [scopedDevices, showOffline],
   );
 
+  const stationIds = useMemo(
+    () => new Set(state.stations.map((station) => station.id)),
+    [state.stations],
+  );
+
   const term = search.trim().toLowerCase();
   const matchesSearch = (name: string): boolean =>
     term === "" || name.toLowerCase().includes(term);
@@ -290,6 +297,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
     () =>
       visibleScopedDevices.filter(
         (device) =>
+          !(state.quasarConfigured && stationIds.has(device.id)) &&
           isReadonlyDevice(device) &&
           matchesSearch(device.name) &&
           matchesCategory(device, categoryFilter) &&
@@ -298,6 +306,8 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
       ),
     [
       visibleScopedDevices,
+      state.quasarConfigured,
+      stationIds,
       term,
       categoryFilter,
       stateFilter,
@@ -414,6 +424,36 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
     });
   }, [snapshot, term, roomFilter, favoriteSets]);
 
+  const filteredStations = useMemo(() => {
+    if (!state.quasarConfigured) return [];
+    return state.stations.filter((station) => {
+      if (
+        effectiveHouseholdFilter !== "all" &&
+        station.householdId !== effectiveHouseholdFilter
+      ) {
+        return false;
+      }
+      if (roomFilter === "favorites") return false;
+      if (roomFilter === "no-room") {
+        if (station.roomId !== null) return false;
+      } else if (roomFilter !== "all" && station.roomId !== roomFilter) {
+        return false;
+      }
+      if (!matchesSearch(station.name)) return false;
+      return true;
+    });
+  }, [
+    state.quasarConfigured,
+    state.stations,
+    effectiveHouseholdFilter,
+    roomFilter,
+    term,
+  ]);
+
+  const playingStations = filteredStations.filter(
+    (station) => station.player.playing,
+  ).length;
+
   const visibleRooms = useMemo(() => {
     const rooms = snapshot?.rooms ?? [];
     const roomIdsWithDevices = new Set<string>();
@@ -452,6 +492,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
     const keys: string[] = [];
     if (filteredScenarios.length > 0) keys.push(SCENARIOS_SECTION);
     if (filteredGroups.length > 0) keys.push(GROUPS_SECTION);
+    if (filteredStations.length > 0) keys.push(STATIONS_SECTION);
     if (filteredDevices.length > 0) {
       if (roomFilter === "all") {
         keys.push(...groupedByRoom.map((group) => roomSectionKey(group.roomId)));
@@ -464,6 +505,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
   }, [
     filteredScenarios,
     filteredGroups,
+    filteredStations,
     filteredDevices,
     groupedByRoom,
     roomFilter,
@@ -562,7 +604,8 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
     filteredScenarios.length === 0 &&
     readonlyDevices.length === 0;
 
-  const hasVisibleDevices = filteredDevices.length + readonlyDevices.length > 0;
+  const hasVisibleDevices =
+    filteredDevices.length + readonlyDevices.length + filteredStations.length > 0;
 
   if (loading) {
     return (
@@ -594,6 +637,15 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
             )}
 
             <div className="flex flex-wrap items-center gap-1.5">
+              {state.realtimeConnected ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/[0.07] px-2.5 py-1 text-xs text-emerald-700 dark:text-emerald-200">
+                  <span
+                    aria-hidden
+                    className="size-2 rounded-full bg-emerald-500"
+                  />
+                  Realtime
+                </span>
+              ) : null}
               {multiHousehold ? (
                 <>
                   <Icon name="Building2" className="size-3.5 text-muted-foreground" />
@@ -801,6 +853,46 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
                       favorite={favoriteSets.groups.has(group.id)}
                       onToggleFavorite={() => favorite("group", group.id)}
                       execute={(actions) => executeGroup(group.id, actions)}
+                    />
+                  ))}
+                </div>
+              </CollapsibleSection>
+            ) : null}
+
+            {filteredStations.length > 0 ? (
+              <CollapsibleSection
+                sectionKey={STATIONS_SECTION}
+                title="Станции"
+                count={filteredStations.length}
+                activeCount={playingStations}
+                collapsed={sectionCollapsed(STATIONS_SECTION)}
+                onToggle={() => toggleSection(STATIONS_SECTION)}
+              >
+                <div className="grid grid-cols-1 items-start gap-2 sm:grid-cols-2">
+                  {filteredStations.map((station) => (
+                    <StationCard
+                      key={station.id}
+                      station={station}
+                      onPlayer={(action, volume) =>
+                        rpc.call(
+                          "stationPlayer",
+                          volume === undefined
+                            ? { deviceId: station.id, action }
+                            : { deviceId: station.id, action, volume },
+                        )
+                      }
+                      onSay={(text) =>
+                        rpc.call("stationSay", {
+                          deviceId: station.id,
+                          text,
+                        })
+                      }
+                      onCommand={(text) =>
+                        rpc.call("stationCommand", {
+                          deviceId: station.id,
+                          text,
+                        })
+                      }
                     />
                   ))}
                 </div>

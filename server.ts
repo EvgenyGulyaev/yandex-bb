@@ -12,6 +12,7 @@ import {
   type NotifySettings,
   type SmartHomeCapability,
   type SmartHomeSnapshot,
+  type SmartHomeStation,
   type StationPlayerState,
 } from "./src/shared/schema";
 import {
@@ -912,6 +913,241 @@ export function createPlugin(deps: PluginDeps = {}) {
       if (leaseExpiresAt > Date.now()) usePanelLease();
     }
 
+    async function readStations(): Promise<{
+      quasarConfigured: boolean;
+      realtimeConnected: boolean;
+      stations: SmartHomeStation[];
+      error: string | null;
+    }> {
+      if (!isQuasarConfigured()) {
+        return {
+          quasarConfigured: false,
+          realtimeConnected: false,
+          stations: [],
+          error: null,
+        };
+      }
+      usePanelLease();
+      try {
+        const clients = getQuasarClients();
+        if (clients === null) {
+          return {
+            quasarConfigured: false,
+            realtimeConnected: false,
+            stations: [],
+            error: null,
+          };
+        }
+        ensureQuasarRealtime(clients);
+        const manager = ensureQuasarGlagol(clients);
+        const speakers = await loadQuasarSpeakers();
+        if (manager !== null) {
+          await manager.sync(
+            speakers.map((speaker) => ({
+              quasarId: speaker.quasarId,
+              platform: speaker.platform,
+            })),
+          );
+          quasarLocalStations = manager.connectedCount;
+        }
+        const stations = speakers.map((speaker) => ({
+          id: speaker.id,
+          quasarId: speaker.quasarId,
+          platform: speaker.platform,
+          name: speaker.name,
+          roomId: speaker.roomId,
+          householdId: speaker.householdId,
+          online: speaker.online,
+          mode: manager?.isConnected(speaker.quasarId)
+            ? ("local" as const)
+            : ("cloud" as const),
+          player:
+            manager?.getPlayerState(speaker.quasarId) ??
+            quasarPlayerStates.get(speaker.quasarId) ??
+            emptyPlayerState(),
+        }));
+        return {
+          quasarConfigured: true,
+          realtimeConnected: quasarRealtimeConnected,
+          stations,
+          error: null,
+        };
+      } catch (cause) {
+        return {
+          quasarConfigured: true,
+          realtimeConnected: quasarRealtimeConnected,
+          stations: [],
+          error: quasarError(cause),
+        };
+      }
+    }
+
+    function cliTextArg(text: string): string {
+      return text.trim();
+    }
+
+    async function cliResolveStation(
+      explicit: string | null,
+    ): Promise<{ id: string } | { error: string }> {
+      const settingsId =
+        typeof settingsValues.notifyStationId === "string"
+          ? settingsValues.notifyStationId.trim()
+          : "";
+      const requested = explicit ?? (settingsId !== "" ? settingsId : null);
+      if (requested === null) {
+        return {
+          error:
+            "Станция не выбрана. Укажите --station <id> или настройте «Станция для голосовых уведомлений BB».",
+        };
+      }
+      const stationsResult = await readStations();
+      const match = stationsResult.stations.find(
+        (station) =>
+          station.id === requested || station.quasarId === requested,
+      );
+      return { id: match?.id ?? requested };
+    }
+
+    async function cliStations(json: boolean) {
+      if (!isQuasarConfigured()) {
+        return {
+          exitCode: 1,
+          stderr:
+            "Cookie Яндекса не задан. Добавьте его в настройках плагина.",
+        };
+      }
+      const result = await readStations();
+      if (result.error !== null) {
+        return { exitCode: 1, stderr: result.error };
+      }
+      const list = result.stations.slice(0, 50).map((station) => ({
+        id: station.id,
+        name: station.name,
+        online: station.online,
+        mode: station.mode,
+      }));
+      if (json) {
+        return { exitCode: 0, stdout: JSON.stringify(list) };
+      }
+      if (list.length === 0) {
+        return { exitCode: 0, stdout: "Станций не найдено." };
+      }
+      const lines = list.map(
+        (station) =>
+          `${station.id}\t${station.name}\t${
+            station.online ? "online" : "offline"
+          }\t${station.mode}`,
+      );
+      return { exitCode: 0, stdout: lines.join("\n") };
+    }
+
+    async function cliStationText(
+      kind: "say" | "cmd",
+      text: string,
+      station: string | null,
+    ) {
+      const trimmed = cliTextArg(text);
+      if (trimmed === "") {
+        return {
+          exitCode: 1,
+          stderr:
+            kind === "say"
+              ? "Укажите текст для озвучивания."
+              : "Укажите текст команды.",
+        };
+      }
+      if (!isQuasarConfigured()) {
+        return {
+          exitCode: 1,
+          stderr:
+            "Cookie Яндекса не задан. Добавьте его в настройках плагина.",
+        };
+      }
+      const resolved = await cliResolveStation(station);
+      if ("error" in resolved) {
+        return { exitCode: 1, stderr: resolved.error };
+      }
+      try {
+        const clients = getQuasarClients();
+        if (clients === null) {
+          return { exitCode: 1, stderr: "Cookie Яндекса не задан." };
+        }
+        if (kind === "say") {
+          await clients.cloud.say(resolved.id, trimmed);
+          return {
+            exitCode: 0,
+            stdout: `Озвучено на Станции ${resolved.id}.`,
+          };
+        }
+        await clients.cloud.sendTextCommand(resolved.id, trimmed);
+        return {
+          exitCode: 0,
+          stdout: `Команда отправлена Станции ${resolved.id}.`,
+        };
+      } catch (cause) {
+        return { exitCode: 1, stderr: quasarError(cause) };
+      }
+    }
+
+    bb.cli.register({
+      name: "alice-smart-home",
+      summary: "Умный дом: Станции, озвучка и команды Алисе",
+      commands: [
+        {
+          name: "stations",
+          summary: "Список Станций",
+          usage: "bb alice-smart-home stations [--json]",
+        },
+        {
+          name: "say",
+          summary: "Озвучить текст на Станции",
+          usage:
+            "bb alice-smart-home say <text...> [--station <id>]",
+        },
+        {
+          name: "cmd",
+          summary: "Отправить команду Алисе на Станции",
+          usage:
+            "bb alice-smart-home cmd <text...> [--station <id>]",
+        },
+      ],
+      rendersHelp: true,
+      run: async (argv) => {
+        const parsed = parseCliArgs(argv);
+        if (
+          parsed.help ||
+          parsed.command === null ||
+          parsed.command === "help"
+        ) {
+          return { exitCode: 0, stdout: CLI_HELP };
+        }
+        if (parsed.error !== null) {
+          return { exitCode: 1, stderr: parsed.error };
+        }
+        switch (parsed.command) {
+          case "stations":
+            return cliStations(parsed.json);
+          case "say":
+            return cliStationText(
+              "say",
+              parsed.text.join(" "),
+              parsed.station,
+            );
+          case "cmd":
+            return cliStationText(
+              "cmd",
+              parsed.text.join(" "),
+              parsed.station,
+            );
+          default:
+            return {
+              exitCode: 1,
+              stderr: `Неизвестная команда «${parsed.command}». ${CLI_USAGE}`,
+            };
+        }
+      },
+    });
+
     bb.rpc.register(rpcContract, {
       getStatus: async () => {
         const current = await readSettings();
@@ -1042,71 +1278,7 @@ export function createPlugin(deps: PluginDeps = {}) {
 
       getStations: async () => {
         const notify = notifySettingsFrom(settingsValues);
-        if (!isQuasarConfigured()) {
-          return {
-            quasarConfigured: false,
-            realtimeConnected: false,
-            stations: [],
-            notify,
-            error: null,
-          };
-        }
-        usePanelLease();
-        try {
-          const clients = getQuasarClients();
-          if (clients === null) {
-            return {
-              quasarConfigured: false,
-              realtimeConnected: false,
-              stations: [],
-              notify,
-              error: null,
-            };
-          }
-          ensureQuasarRealtime(clients);
-          const manager = ensureQuasarGlagol(clients);
-          const speakers = await loadQuasarSpeakers();
-          if (manager !== null) {
-            await manager.sync(
-              speakers.map((speaker) => ({
-                quasarId: speaker.quasarId,
-                platform: speaker.platform,
-              })),
-            );
-            quasarLocalStations = manager.connectedCount;
-          }
-          const stations = speakers.map((speaker) => ({
-            id: speaker.id,
-            quasarId: speaker.quasarId,
-            platform: speaker.platform,
-            name: speaker.name,
-            roomId: speaker.roomId,
-            householdId: speaker.householdId,
-            online: speaker.online,
-            mode: manager?.isConnected(speaker.quasarId)
-              ? ("local" as const)
-              : ("cloud" as const),
-            player:
-              manager?.getPlayerState(speaker.quasarId) ??
-              quasarPlayerStates.get(speaker.quasarId) ??
-              emptyPlayerState(),
-          }));
-          return {
-            quasarConfigured: true,
-            realtimeConnected: quasarRealtimeConnected,
-            stations,
-            notify,
-            error: null,
-          };
-        } catch (cause) {
-          return {
-            quasarConfigured: true,
-            realtimeConnected: quasarRealtimeConnected,
-            stations: [],
-            notify,
-            error: quasarError(cause),
-          };
-        }
+        return { ...(await readStations()), notify };
       },
 
       stationSay: async ({ deviceId, text }) => {
@@ -1316,6 +1488,74 @@ export function createPlugin(deps: PluginDeps = {}) {
       bb.log.info("disposed");
     });
   };
+}
+
+const CLI_USAGE =
+  "usage: bb alice-smart-home <stations|say|cmd> [--station <id>] [--json]";
+
+const CLI_HELP = `${CLI_USAGE}
+
+commands:
+  stations [--json]                Список Станций (id, name, online, mode)
+  say <text...> [--station <id>]   Озвучить текст на Станции
+  cmd <text...> [--station <id>]   Отправить текстовую команду Алисе
+
+Если --station не указан, используется Станция из настроек
+«Станция для голосовых уведомлений BB».`;
+
+interface CliArgs {
+  command: string | null;
+  text: string[];
+  station: string | null;
+  json: boolean;
+  help: boolean;
+  error: string | null;
+}
+
+function parseCliArgs(argv: string[]): CliArgs {
+  const args: CliArgs = {
+    command: null,
+    text: [],
+    station: null,
+    json: false,
+    help: false,
+    error: null,
+  };
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index] ?? "";
+    if (arg === "--help" || arg === "-h") {
+      args.help = true;
+      continue;
+    }
+    if (arg === "--json") {
+      args.json = true;
+      continue;
+    }
+    if (arg === "--station") {
+      const value = argv[index + 1];
+      if (value === undefined || value.startsWith("--")) {
+        args.error = "Опция --station требует id Станции.";
+      } else {
+        args.station = value;
+        index += 1;
+      }
+      continue;
+    }
+    if (arg.startsWith("--station=")) {
+      args.station = arg.slice("--station=".length);
+      continue;
+    }
+    if (arg.startsWith("--")) {
+      args.error = `Неизвестная опция «${arg}».`;
+      continue;
+    }
+    if (args.command === null) {
+      args.command = arg;
+      continue;
+    }
+    args.text.push(arg);
+  }
+  return args;
 }
 
 function glagolPayload(

@@ -708,6 +708,73 @@ describe("GlagolManager", () => {
     expect(manager.getPlayerState("q1")?.title).toBe("Другая");
   });
 
+  it("разбирает реальный пакет Glagol: requestId и state", async () => {
+    class SilentSocket extends FakeSocket {
+      send(data: string): void {
+        this.sent.push(data);
+      }
+    }
+    const sockets: SilentSocket[] = [];
+    const updates: StationUpdate[] = [];
+    const manager = new GlagolManager({
+      session: fakeSession(),
+      discoverImpl: async () => [
+        {
+          deviceId: "q1",
+          platform: "yandexstation",
+          host: "192.168.1.10",
+          port: 8443,
+        },
+      ],
+      wsFactory: (url) => {
+        const socket = new SilentSocket(url);
+        sockets.push(socket);
+        return socket;
+      },
+      onStationUpdate: (update) => updates.push(update),
+      throttleMs: 0,
+      now: () => 1_000,
+    });
+    await manager.sync([{ quasarId: "q1", platform: "yandexstation" }]);
+    await waitUntil(() => sockets.length === 1);
+    const socket = sockets[0] as SilentSocket;
+    socket.emit("open");
+    await waitUntil(() => manager.isConnected("q1"));
+
+    const pending = manager.sendCommand("q1", { command: "play" });
+    const sent = JSON.parse(socket.sent.at(-1) ?? "{}") as { id: string };
+    socket.emit(
+      "message",
+      JSON.stringify({
+        requestId: sent.id,
+        status: "SUCCESS",
+        state: {
+          playing: true,
+          volume: 0.5,
+          aliceState: "IDLE",
+          playerState: {
+            title: "Песня",
+            subtitle: "Артист",
+            hasNext: true,
+            hasPrev: true,
+          },
+        },
+      }),
+    );
+
+    await expect(pending).resolves.toMatchObject({ status: "SUCCESS" });
+    expect(updates.at(-1)?.player).toEqual({
+      playing: true,
+      volume: 0.5,
+      aliceState: "IDLE",
+      title: "Песня",
+      subtitle: "Артист",
+      hasNext: true,
+      hasPrev: true,
+    });
+    manager.stop();
+  });
+
   it("отправляет play/stop/setVolume/sendText и ждёт ответ", async () => {
     const { manager, socket } = await connect();
     const commands = [

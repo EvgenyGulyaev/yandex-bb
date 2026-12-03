@@ -1282,6 +1282,121 @@ describe("Quasar-слой", () => {
   });
 });
 
+describe("CLI bb alice-smart-home", () => {
+  function quasarStubs() {
+    return {
+      quasarFetch: mockQuasarFetch(),
+      quasarWs: fakeWsFactory(),
+      quasarDiscover: async () => [],
+    };
+  }
+
+  function ttsTexts(calls: RecordedCall[]): string[] {
+    return calls
+      .filter((call) => call.init?.method === "PUT")
+      .map((call) => {
+        const body = JSON.parse(String(call.init?.body)) as {
+          steps: {
+            parameters: {
+              items: { state: { value: { text?: string } | string } }[];
+            };
+          }[];
+        };
+        const value = body.steps[0]?.parameters.items[0]?.state.value;
+        return typeof value === "string" ? value : (value?.text ?? "");
+      });
+  }
+
+  it("stations --json отдаёт список Станций", async () => {
+    const quasar = mockQuasarFetch();
+    const { host } = await load({
+      settings: { oauthToken: TOKEN, quasarCookie: QUASAR_COOKIE },
+      ...quasarStubs(),
+      quasarFetch: quasar,
+    });
+
+    const result = await host.harness.behavior.runCli(["stations", "--json"]);
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([
+      {
+        id: "iot-station-1",
+        name: "Станция",
+        online: true,
+        mode: "cloud",
+      },
+    ]);
+    expect(result.stderr).toBe("");
+  });
+
+  it("stations без cookie подсказывает настроить плагин", async () => {
+    const { host } = await load();
+    const result = await host.harness.behavior.runCli(["stations"]);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("Cookie Яндекса");
+  });
+
+  it("say озвучивает текст на указанной Станции", async () => {
+    const quasar = mockQuasarFetch();
+    const { host } = await load({
+      settings: { oauthToken: TOKEN, quasarCookie: QUASAR_COOKIE },
+      ...quasarStubs(),
+      quasarFetch: quasar,
+    });
+
+    const result = await host.harness.behavior.runCli([
+      "say",
+      "Привет",
+      "мир",
+      "--station",
+      "iot-station-1",
+    ]);
+    expect(result.exitCode).toBe(0);
+    expect(ttsTexts(quasar.calls)).toEqual(["Привет мир"]);
+  });
+
+  it("say и cmd падают без Станции и подсказывают --station", async () => {
+    const quasar = mockQuasarFetch();
+    const { host } = await load({
+      settings: { oauthToken: TOKEN, quasarCookie: QUASAR_COOKIE },
+      ...quasarStubs(),
+      quasarFetch: quasar,
+    });
+
+    const say = await host.harness.behavior.runCli(["say", "Привет"]);
+    expect(say.exitCode).toBe(1);
+    expect(say.stderr).toContain("--station");
+
+    const cmd = await host.harness.behavior.runCli(["cmd", "включи свет"]);
+    expect(cmd.exitCode).toBe(1);
+    expect(cmd.stderr).toContain("--station");
+    expect(
+      quasar.calls.filter((call) => call.init?.method !== "GET"),
+    ).toHaveLength(0);
+  });
+
+  it("say и cmd используют notifyStationId из настроек", async () => {
+    const quasar = mockQuasarFetch();
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+      },
+      ...quasarStubs(),
+      quasarFetch: quasar,
+    });
+
+    const say = await host.harness.behavior.runCli(["say", "Проверка"]);
+    expect(say.exitCode).toBe(0);
+    const cmd = await host.harness.behavior.runCli(["cmd", "включи свет"]);
+    expect(cmd.exitCode).toBe(0);
+    expect(ttsTexts(quasar.calls)).toEqual([
+      "Проверка",
+      "включи свет",
+    ]);
+  });
+});
+
 describe("жизненный цикл и контракт", () => {
   it("onDispose очищает состояние без ошибок", async () => {
     const { host } = await load({ settings: { oauthToken: TOKEN } });

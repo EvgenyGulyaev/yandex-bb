@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../../server";
-import type { Favorites, SmartHomeSnapshot } from "../shared/schema";
+import type {
+  Favorites,
+  NotifySettings,
+  SmartHomeSnapshot,
+  SmartHomeStation,
+} from "../shared/schema";
 import { subscribeRefresh } from "./refresh-bus";
 
 export const STATE_CHANGED = "state-changed";
+
+const HEARTBEAT_INTERVAL_MS = 30_000;
 
 export interface SmartHomeViewState {
   configured: boolean;
@@ -14,6 +21,10 @@ export interface SmartHomeViewState {
   showOtherDevices: boolean;
   hideOfflineDevices: boolean;
   hideSensors: boolean;
+  quasarConfigured: boolean;
+  realtimeConnected: boolean;
+  stations: SmartHomeStation[];
+  notify: NotifySettings;
   error: string | null;
 }
 
@@ -21,6 +32,13 @@ const EMPTY_FAVORITES: Favorites = {
   deviceIds: [],
   groupIds: [],
   scenarioIds: [],
+};
+
+const EMPTY_NOTIFY: NotifySettings = {
+  stationId: "",
+  onIdle: false,
+  onFailed: false,
+  onInteraction: false,
 };
 
 const INITIAL_STATE: SmartHomeViewState = {
@@ -31,6 +49,10 @@ const INITIAL_STATE: SmartHomeViewState = {
   showOtherDevices: true,
   hideOfflineDevices: true,
   hideSensors: true,
+  quasarConfigured: false,
+  realtimeConnected: false,
+  stations: [],
+  notify: EMPTY_NOTIFY,
   error: null,
 };
 
@@ -48,6 +70,22 @@ export function useSmartHome() {
     };
   }, []);
 
+  const loadStations = useCallback(async () => {
+    try {
+      const result = await rpc.call("getStations");
+      if (!mountedRef.current) return;
+      setState((previous) => ({
+        ...previous,
+        quasarConfigured: result.quasarConfigured,
+        realtimeConnected: result.realtimeConnected,
+        stations: result.stations,
+        notify: result.notify,
+      }));
+    } catch {
+      // Станции недоступны — панель устройств офф-API продолжает работать.
+    }
+  }, [rpc]);
+
   const load = useCallback(
     async (force: boolean, mode: "initial" | "silent" | "manual" = "silent") => {
       if (mode === "initial") setLoading(true);
@@ -55,7 +93,8 @@ export function useSmartHome() {
       try {
         const result = await rpc.call("getSnapshot", force ? { force: true } : {});
         if (!mountedRef.current) return;
-        setState({
+        setState((previous) => ({
+          ...previous,
           configured: result.configured,
           snapshot: result.snapshot,
           favorites: result.favorites,
@@ -64,7 +103,8 @@ export function useSmartHome() {
           hideOfflineDevices: result.hideOfflineDevices,
           hideSensors: result.hideSensors,
           error: result.error,
-        });
+        }));
+        void loadStations();
       } catch (cause) {
         if (!mountedRef.current) return;
         setState((previous) => ({
@@ -77,7 +117,7 @@ export function useSmartHome() {
         setRefreshing(false);
       }
     },
-    [rpc],
+    [rpc, loadStations],
   );
 
   useEffect(() => {
@@ -101,12 +141,36 @@ export function useSmartHome() {
 
   useEffect(() => {
     if (typeof document === "undefined") return;
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") void load(false, "silent");
+    const heartbeat = async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const result = await rpc.call("panelHeartbeat");
+        if (!mountedRef.current) return;
+        setState((previous) =>
+          previous.realtimeConnected === result.realtimeConnected
+            ? previous
+            : { ...previous, realtimeConnected: result.realtimeConnected },
+        );
+      } catch {
+        // Heartbeat — лучшая попытка; ошибки не влияют на панель.
+      }
     };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void load(false, "silent");
+        void heartbeat();
+      }
+    };
+    void heartbeat();
+    const timer = setInterval(() => {
+      void heartbeat();
+    }, HEARTBEAT_INTERVAL_MS);
     document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, [load]);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [rpc, load]);
 
   const refresh = useCallback(async () => {
     await load(true, "manual");

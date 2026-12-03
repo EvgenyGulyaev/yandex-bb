@@ -304,7 +304,8 @@ export class GlagolManager {
     const record = asRecord(parsed);
     if (record === null) return;
 
-    const requestId = asString(record.id);
+    const requestId =
+      asString(record.requestId) ?? asString(record.id);
     if (requestId !== null) {
       const pending = connection.requests.get(requestId);
       if (pending !== undefined) {
@@ -314,14 +315,14 @@ export class GlagolManager {
       }
     }
 
-    const payload = asRecord(record.payload);
-    if (payload === null) return;
-    const playerState =
-      asRecord(payload.playerState) ??
-      asRecord(payload.player_state) ??
-      asRecord(asRecord(payload.state)?.playerState) ??
-      asRecord(asRecord(payload.state)?.player_state);
-    if (playerState === null) return;
+    const state = asRecord(record.state) ?? asRecord(record.payload);
+    if (state === null) return;
+    const nested =
+      asRecord(state.playerState) ??
+      asRecord(state.player_state) ??
+      asRecord(asRecord(state.state)?.playerState) ??
+      asRecord(asRecord(state.state)?.player_state);
+    const playerState = nested === null ? state : { ...nested, ...state };
     this.applyPlayerState(connection, playerState);
   }
 

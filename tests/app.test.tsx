@@ -3,7 +3,11 @@ import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { RenderedSlot } from "@get-bb/plugin-sdk/testing/app";
-import type { SmartHomeSnapshot } from "../src/shared/schema";
+import type {
+  NotifySettings,
+  SmartHomeSnapshot,
+  SmartHomeStation,
+} from "../src/shared/schema";
 
 const app = await loadPluginApp(() => import("../app"));
 const panel = app.navPanels.find((entry) => entry.id === "home")!;
@@ -75,6 +79,33 @@ const snapshot: SmartHomeSnapshot = {
 
 const favorites = { deviceIds: [], groupIds: [], scenarioIds: [] };
 
+const EMPTY_NOTIFY: NotifySettings = {
+  stationId: "",
+  onIdle: false,
+  onFailed: false,
+  onInteraction: false,
+};
+
+const station: SmartHomeStation = {
+  id: "iot-station-1",
+  quasarId: "q1",
+  platform: "yandexstation",
+  name: "Станция на кухне",
+  roomId: "room",
+  householdId: "hh",
+  online: true,
+  mode: "local",
+  player: {
+    playing: true,
+    volume: 0.5,
+    aliceState: "SPEAKING",
+    title: "Песня",
+    subtitle: "Артист",
+    hasNext: true,
+    hasPrev: true,
+  },
+};
+
 function renderDashboard(overrides: {
   snapshot?: SmartHomeSnapshot | null;
   deviceAction?: (input: { deviceId: string; actions: unknown[] }) => unknown;
@@ -83,7 +114,16 @@ function renderDashboard(overrides: {
   toggleFavorite?: (input: { kind: string; id: string }) => unknown;
   hideOfflineDevices?: boolean;
   hideSensors?: boolean;
+  quasarConfigured?: boolean;
+  realtimeConnected?: boolean;
+  stations?: SmartHomeStation[];
+  notify?: NotifySettings;
+  stationPlayer?: (input: { deviceId: string; action: string; volume?: number }) => unknown;
+  stationSay?: (input: { deviceId: string; text: string }) => unknown;
+  stationCommand?: (input: { deviceId: string; text: string }) => unknown;
 } = {}): RenderedSlot {
+  const quasarConfigured = overrides.quasarConfigured ?? false;
+  const realtimeConnected = overrides.realtimeConnected ?? false;
   return renderSlot(panel, { subPath: "" }, {
     rpc: {
       getSnapshot: () => ({
@@ -103,8 +143,29 @@ function renderDashboard(overrides: {
         showOtherDevices: true,
         hideOfflineDevices: true,
         hideSensors: true,
+        quasarConfigured,
+        quasarRealtime: true,
+        glagolLocal: true,
       }),
       testConnection: () => ({ ok: true, deviceCount: 2, scenarioCount: 2 }),
+      panelHeartbeat: () => ({
+        quasarConfigured,
+        realtimeConnected,
+        localStations: 0,
+      }),
+      getStations: () => ({
+        quasarConfigured,
+        realtimeConnected,
+        stations: overrides.stations ?? [],
+        notify: overrides.notify ?? EMPTY_NOTIFY,
+        error: null,
+      }),
+      stationPlayer: (input: { deviceId: string; action: string; volume?: number }) =>
+        overrides.stationPlayer?.(input) ?? { ok: true },
+      stationSay: (input: { deviceId: string; text: string }) =>
+        overrides.stationSay?.(input) ?? { ok: true },
+      stationCommand: (input: { deviceId: string; text: string }) =>
+        overrides.stationCommand?.(input) ?? { ok: true },
       deviceAction: (input: { deviceId: string; actions: unknown[] }) =>
         overrides.deviceAction?.(input) ?? { ok: true },
       batchDeviceAction: (input: { deviceIds: string[]; actions: unknown[] }) =>
@@ -904,6 +965,108 @@ describe("панель «Умный дом»", () => {
       ),
     ).toBeTruthy();
   });
+  it("рендерит Станции, управляет плеером и отправляет текст", async () => {
+    const calls: Array<{ method: string; input: unknown }> = [];
+    const slot = renderDashboard({
+      quasarConfigured: true,
+      realtimeConnected: true,
+      stations: [station],
+      stationPlayer: (input) => {
+        calls.push({ method: "stationPlayer", input });
+        return { ok: true };
+      },
+      stationSay: (input) => {
+        calls.push({ method: "stationSay", input });
+        return { ok: true };
+      },
+      stationCommand: (input) => {
+        calls.push({ method: "stationCommand", input });
+        return { ok: true };
+      },
+    });
+
+    expect(await screen.findByText("Станция на кухне")).toBeTruthy();
+    expect(screen.getByText("Realtime")).toBeTruthy();
+    expect(screen.getByText("Песня · Артист")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Пауза" }));
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        method: "stationPlayer",
+        input: { deviceId: "iot-station-1", action: "pause" },
+      });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Следующий трек" }));
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        method: "stationPlayer",
+        input: { deviceId: "iot-station-1", action: "next" },
+      });
+    });
+
+    fireEvent.change(screen.getByLabelText("Текст для Станции"), {
+      target: { value: "Привет" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        method: "stationSay",
+        input: { deviceId: "iot-station-1", text: "Привет" },
+      });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Команда" }));
+    fireEvent.change(screen.getByLabelText("Текст для Станции"), {
+      target: { value: "включи свет" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        method: "stationCommand",
+        input: { deviceId: "iot-station-1", text: "включи свет" },
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        slot.inspection.rpcCalls.some((call) => call.method === "panelHeartbeat"),
+      ).toBe(true);
+    });
+  });
+
+  it("исключает Станции из секции «Без управления»", async () => {
+    const withStationDevice: SmartHomeSnapshot = {
+      ...snapshot,
+      devices: [
+        ...snapshot.devices,
+        {
+          id: "iot-station-1",
+          name: "Колонка",
+          type: "devices.types.smart_speaker",
+          category: "other",
+          roomId: "room",
+          householdId: "hh",
+          groupIds: [],
+          capabilities: [],
+          properties: [],
+          lastUpdated: null,
+          connectionState: "online",
+        },
+      ],
+    };
+    renderDashboard({
+      snapshot: withStationDevice,
+      quasarConfigured: true,
+      stations: [station],
+    });
+
+    expect(await screen.findByText("Станция на кухне")).toBeTruthy();
+    expect(screen.queryByText("Колонка")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Без управления/ }),
+    ).toBeNull();
+  });
 });
 
 describe("секция настроек", () => {
@@ -945,5 +1108,76 @@ describe("секция настроек", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /Проверить подключение/ }));
     expect(await screen.findByText("Недействительный OAuth-токен")).toBeTruthy();
+  });
+
+  it("проверяет Quasar и настраивает голосовые уведомления", async () => {
+    const calls: unknown[] = [];
+    let notifyState: NotifySettings = { ...EMPTY_NOTIFY };
+    renderSlot(settingsSection, {}, {
+      rpc: {
+        getStatus: () => ({
+          configured: true,
+          providerId: "yandex-official",
+          pollIntervalSec: 15,
+          showOtherDevices: true,
+          hideOfflineDevices: true,
+          hideSensors: true,
+          quasarConfigured: true,
+          quasarRealtime: true,
+          glagolLocal: true,
+        }),
+        testConnection: () => ({ ok: true, deviceCount: 1, scenarioCount: 1 }),
+        getStations: () => ({
+          quasarConfigured: true,
+          realtimeConnected: false,
+          stations: [station],
+          notify: EMPTY_NOTIFY,
+          error: null,
+        }),
+        quasarTestConnection: () => ({
+          ok: true,
+          speakerCount: 1,
+          localCount: 1,
+        }),
+        setNotifySettings: (input: { stationId?: string; onIdle?: boolean }) => {
+          calls.push(input);
+          notifyState = { ...notifyState, ...input };
+          return { ok: true, notify: notifyState };
+        },
+        stationSay: (input: { deviceId: string; text: string }) => {
+          calls.push(input);
+          return { ok: true };
+        },
+      } as never,
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: /Проверить Quasar/ }));
+    expect(
+      await screen.findByText("Подключено: 1 Станций (1 локально по Wi-Fi)"),
+    ).toBeTruthy();
+
+    fireEvent.change(await screen.findByLabelText("Станция для уведомлений"), {
+      target: { value: "iot-station-1" },
+    });
+    await waitFor(() => {
+      expect(calls).toContainEqual({ stationId: "iot-station-1" });
+    });
+    expect(await screen.findByLabelText("Станция для уведомлений")).toHaveProperty(
+      "value",
+      "iot-station-1",
+    );
+
+    fireEvent.click(screen.getByLabelText("Завершение треда"));
+    await waitFor(() => {
+      expect(calls).toContainEqual({ onIdle: true });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Тест озвучки" }));
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        deviceId: "iot-station-1",
+        text: "Проверка голосовых уведомлений BB",
+      });
+    });
   });
 });

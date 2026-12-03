@@ -24,6 +24,7 @@ export interface RangeControlProps {
   trackStyle?: React.CSSProperties;
   disabled?: boolean;
   variant?: "default" | "capsule";
+  tone?: "amber" | "violet";
   onCommit(value: number): void;
 }
 
@@ -37,6 +38,7 @@ export function RangeControl({
   trackStyle,
   disabled = false,
   variant = "default",
+  tone = "amber",
   onCommit,
 }: RangeControlProps) {
   const id = useId();
@@ -62,23 +64,49 @@ export function RangeControl({
     max === min ? 0 : Math.min(100, Math.max(0, ((displayValue - min) / (max - min)) * 100));
 
   if (variant === "capsule") {
+    const capsule =
+      tone === "violet"
+        ? {
+            shell:
+              "bg-violet-500/10 ring-violet-500/25 dark:bg-violet-400/10 dark:ring-violet-400/25",
+            fill: "bg-violet-500/30 dark:bg-violet-400/30",
+            text: "text-violet-700 dark:text-violet-200",
+            sub: "text-violet-700/70 dark:text-violet-200/70",
+            icon: "Volume2",
+            caption: "Громкость",
+          }
+        : {
+            shell:
+              "bg-amber-500/10 ring-amber-500/25 dark:bg-amber-400/10 dark:ring-amber-400/25",
+            fill: "bg-amber-500/30 dark:bg-amber-400/30",
+            text: "text-amber-700 dark:text-amber-200",
+            sub: "text-amber-700/70 dark:text-amber-200/70",
+            icon: "Sun",
+            caption: "Яркость",
+          };
     return (
       <div
         className={cn(
-          "relative h-7 overflow-hidden rounded-xl bg-amber-500/10 ring-1 ring-inset ring-amber-500/25",
+          "relative h-7 overflow-hidden rounded-xl ring-1 ring-inset",
+          capsule.shell,
           disabled && "opacity-60",
         )}
       >
         <div
           aria-hidden
-          className="absolute inset-y-0 left-0 bg-amber-500/30"
+          className={cn("absolute inset-y-0 left-0", capsule.fill)}
           style={{ width: `${ratio}%` }}
         />
-        <div className="relative flex h-full items-center gap-1.5 px-2 text-[11px] font-medium text-amber-700 dark:text-amber-200">
-          <Icon name="Sun" className="size-3.5 shrink-0" />
+        <div
+          className={cn(
+            "relative flex h-full items-center gap-1.5 px-2 text-[11px] font-medium",
+            capsule.text,
+          )}
+        >
+          <Icon name={capsule.icon} className="size-3.5 shrink-0" />
           <span className="tabular-nums">{format(displayValue)}</span>
-          <span className="ml-auto text-[10px] text-amber-700/70 dark:text-amber-200/70">
-            Яркость
+          <span className={cn("ml-auto text-[10px]", capsule.sub)}>
+            {capsule.caption}
           </span>
         </div>
         <input
