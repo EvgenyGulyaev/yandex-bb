@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   createFakePluginHost,
   experimental_scanPublicSdkOnly,
+  makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
 import type { FakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { createPlugin } from "../server";
@@ -75,11 +76,164 @@ const userInfoPayload = {
   ],
 };
 
+const QUASAR_COOKIE = "Session_id=session-secret-123; L=lang-secret";
+const QUASAR_UPDATES_URL = "wss://quasar-updates.example/ws";
+
+const quasarDevicesPayload = {
+  status: "ok",
+  updates_url: QUASAR_UPDATES_URL,
+  devices: [
+    {
+      id: "iot-station-1",
+      name: "Станция",
+      state: "online",
+      room: { id: "room" },
+      household_id: "hh",
+      quasar_info: { device_id: "q1", platform: "yandexstation" },
+    },
+    {
+      id: "iot-light-1",
+      name: "Лампа",
+      state: "online",
+      room: { id: "room" },
+      household_id: "hh",
+    },
+  ],
+};
+
+function mockQuasarFetch(
+  options: {
+    devices?: unknown;
+    scenarios?: unknown;
+    scenarioId?: string;
+    failWrites?: boolean;
+  } = {},
+): { fetchImpl: typeof fetch; calls: RecordedCall[] } {
+  const calls: RecordedCall[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const call = { url: String(input), init };
+    calls.push(call);
+    const url = call.url;
+    if (url === "https://yandex.ru/iot") {
+      return new Response(`{"csrfToken2":"csrf-test"}`, { status: 200 });
+    }
+    if (url.includes("/m/v3/user/devices")) {
+      return jsonResponse(options.devices ?? quasarDevicesPayload);
+    }
+    if (url.includes("token_by_sessionid")) {
+      return jsonResponse({ access_token: "x-token-test" });
+    }
+    if (url === "https://oauth.mobile.yandex.net/1/token") {
+      return jsonResponse({ access_token: "music-token-test" });
+    }
+    if (url.includes("glagol/token")) {
+      return jsonResponse({ token: "glagol-token-test" });
+    }
+    if (
+      init?.method === "GET" &&
+      url.endsWith("https://iot.quasar.yandex.ru/m/user/scenarios")
+    ) {
+      return jsonResponse({
+        status: "ok",
+        scenarios: options.scenarios ?? [],
+      });
+    }
+    if (
+      init?.method === "POST" &&
+      url.endsWith("https://iot.quasar.yandex.ru/m/v4/user/scenarios")
+    ) {
+      return jsonResponse({
+        status: "ok",
+        scenario_id: options.scenarioId ?? "scn-test",
+      });
+    }
+    if (options.failWrites === true && init?.method !== "GET") {
+      return new Response(JSON.stringify({ error: "nope" }), { status: 401 });
+    }
+    return jsonResponse({ status: "ok" });
+  }) as unknown as typeof fetch;
+  return { fetchImpl, calls };
+}
+
+class FakeSocket {
+  readonly sent: string[] = [];
+  readonly url: string;
+  closed = false;
+  private readonly handlers = new Map<string, (...args: unknown[]) => void>();
+
+  constructor(url: string) {
+    this.url = url;
+  }
+
+  on(event: string, listener: (...args: unknown[]) => void): void {
+    this.handlers.set(event, listener);
+  }
+
+  send(data: string): void {
+    this.sent.push(data);
+    let requestId: string | null = null;
+    try {
+      const parsed = JSON.parse(data) as { id?: unknown };
+      if (typeof parsed.id === "string") requestId = parsed.id;
+    } catch {
+      requestId = null;
+    }
+    if (requestId !== null) {
+      queueMicrotask(() => this.emit("message", JSON.stringify({ id: requestId })));
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+
+  emit(event: string, ...args: unknown[]): void {
+    this.handlers.get(event)?.(...args);
+  }
+}
+
+function fakeWsFactory(): {
+  sockets: FakeSocket[];
+  factory: (url: string) => FakeSocket;
+} {
+  const sockets: FakeSocket[] = [];
+  return {
+    sockets,
+    factory: (url: string) => {
+      const socket = new FakeSocket(url);
+      sockets.push(socket);
+      queueMicrotask(() => socket.emit("open"));
+      return socket;
+    },
+  };
+}
+
+function discoveredStations(): {
+  deviceId: string;
+  platform: string;
+  host: string;
+  port: number;
+}[] {
+  return [
+    {
+      deviceId: "q1",
+      platform: "yandexstation",
+      host: "192.168.1.10",
+      port: 8443,
+    },
+  ];
+}
+
 async function load(options: {
   settings?: Record<string, string | number | boolean>;
   fetch?: ReturnType<typeof mockFetch>;
   probeOnlineStates?: boolean;
   kv?: Record<string, unknown>;
+  quasarFetch?: ReturnType<typeof mockQuasarFetch>;
+  quasarWs?: ReturnType<typeof fakeWsFactory>;
+  quasarDiscover?: () => Promise<
+    { deviceId: string; platform: string; host: string; port: number }[]
+  >;
 } = {}): Promise<{ host: FakePluginHost; calls: RecordedCall[] }> {
   const mock = options.fetch ?? mockFetch();
   const host = createFakePluginHost({
@@ -92,6 +246,15 @@ async function load(options: {
   await createPlugin({
     fetchImpl: mock.fetchImpl,
     probeOnlineStates: options.probeOnlineStates ?? false,
+    ...(options.quasarFetch === undefined
+      ? {}
+      : { quasarFetchImpl: options.quasarFetch.fetchImpl }),
+    ...(options.quasarWs === undefined
+      ? {}
+      : { quasarWsFactory: options.quasarWs.factory }),
+    ...(options.quasarDiscover === undefined
+      ? {}
+      : { quasarDiscoverImpl: options.quasarDiscover }),
   })(host.bb);
   return { host, calls: mock.calls };
 }
@@ -131,6 +294,9 @@ describe("плагин без токена", () => {
       showOtherDevices: true,
       hideOfflineDevices: true,
       hideSensors: true,
+      quasarConfigured: false,
+      quasarRealtime: true,
+      glagolLocal: true,
     });
   });
 
@@ -784,6 +950,338 @@ describe("экономия запросов при пробинге", () => {
   });
 });
 
+describe("Quasar-слой", () => {
+  it("без cookie не делает ни одного запроса Quasar", async () => {
+    const quasar = mockQuasarFetch();
+    const { host } = await load({ quasarFetch: quasar });
+
+    const stations = await host.harness.behavior.callRpc("getStations");
+    expect(stations).toEqual({
+      quasarConfigured: false,
+      realtimeConnected: false,
+      stations: [],
+      notify: {
+        stationId: "",
+        onIdle: false,
+        onFailed: false,
+        onInteraction: false,
+      },
+      error: null,
+    });
+
+    const heartbeat = await host.harness.behavior.callRpc("panelHeartbeat");
+    expect(heartbeat).toEqual({
+      quasarConfigured: false,
+      realtimeConnected: false,
+      localStations: 0,
+    });
+    expect(quasar.calls).toHaveLength(0);
+  });
+
+  it("getStatus отражает Quasar-настройки", async () => {
+    const { host } = await load({
+      settings: { oauthToken: TOKEN, quasarCookie: QUASAR_COOKIE },
+    });
+    const status = (await host.harness.behavior.callRpc("getStatus")) as {
+      quasarConfigured: boolean;
+      quasarRealtime: boolean;
+      glagolLocal: boolean;
+    };
+    expect(status.quasarConfigured).toBe(true);
+    expect(status.quasarRealtime).toBe(true);
+    expect(status.glagolLocal).toBe(true);
+
+    const snapshot = (await host.harness.behavior.callRpc("getSnapshot", {})) as {
+      snapshot: { features: Record<string, boolean> };
+    };
+    expect(snapshot.snapshot.features).toMatchObject({
+      stationTts: true,
+      stationCommands: true,
+      realtimePush: true,
+    });
+  });
+
+  it("quasarTestConnection считает Станции и локальные устройства", async () => {
+    const quasar = mockQuasarFetch();
+    const { host } = await load({
+      settings: { oauthToken: TOKEN, quasarCookie: QUASAR_COOKIE },
+      quasarFetch: quasar,
+      quasarDiscover: async () => discoveredStations(),
+    });
+    const result = await host.harness.behavior.callRpc("quasarTestConnection");
+    expect(result).toEqual({ ok: true, speakerCount: 1, localCount: 1 });
+  });
+
+  it("getStations отдаёт Станции и уведомления", async () => {
+    const quasar = mockQuasarFetch();
+    const ws = fakeWsFactory();
+    const { host } = await load({
+      settings: { oauthToken: TOKEN, quasarCookie: QUASAR_COOKIE },
+      quasarFetch: quasar,
+      quasarWs: ws,
+      quasarDiscover: async () => [],
+    });
+    const result = (await host.harness.behavior.callRpc("getStations")) as {
+      quasarConfigured: boolean;
+      stations: {
+        id: string;
+        quasarId: string;
+        mode: string;
+        player: { playing: boolean; title: string | null };
+      }[];
+      notify: { stationId: string };
+    };
+    expect(result.quasarConfigured).toBe(true);
+    expect(result.stations).toHaveLength(1);
+    expect(result.stations[0]).toMatchObject({
+      id: "iot-station-1",
+      quasarId: "q1",
+      mode: "cloud",
+    });
+    expect(result.stations[0]?.player.playing).toBe(false);
+    expect(result.notify.stationId).toBe("");
+  });
+
+  it("stationSay и stationCommand обновляют сценарий Станции", async () => {
+    const quasar = mockQuasarFetch();
+    const ws = fakeWsFactory();
+    const { host } = await load({
+      settings: { oauthToken: TOKEN, quasarCookie: QUASAR_COOKIE },
+      quasarFetch: quasar,
+      quasarWs: ws,
+      quasarDiscover: async () => [],
+    });
+
+    const say = (await host.harness.behavior.callRpc("stationSay", {
+      deviceId: "iot-station-1",
+      text: "Привет",
+    })) as { ok: boolean };
+    expect(say.ok).toBe(true);
+
+    const command = (await host.harness.behavior.callRpc("stationCommand", {
+      deviceId: "iot-station-1",
+      text: "включи свет",
+    })) as { ok: boolean };
+    expect(command.ok).toBe(true);
+
+    const puts = quasar.calls.filter((call) => call.init?.method === "PUT");
+    const states = puts.map((call) => {
+      const body = JSON.parse(String(call.init?.body)) as {
+        steps: {
+          parameters: { items: { state: { instance: string; value: unknown } }[] };
+        }[];
+      };
+      return body.steps[0]?.parameters.items[0]?.state;
+    });
+    expect(states).toEqual([
+      { instance: "tts", value: { text: "Привет" } },
+      { instance: "text_action", value: "включи свет" },
+    ]);
+    const everything = JSON.stringify([
+      say,
+      command,
+      host.harness.inspection.logEntries,
+    ]);
+    expect(everything).not.toContain("session-secret-123");
+  });
+
+  it("stationPlayer уходит в облако без локального подключения", async () => {
+    const quasar = mockQuasarFetch();
+    const ws = fakeWsFactory();
+    const { host } = await load({
+      settings: { oauthToken: TOKEN, quasarCookie: QUASAR_COOKIE },
+      quasarFetch: quasar,
+      quasarWs: ws,
+      quasarDiscover: async () => [],
+    });
+
+    const result = (await host.harness.behavior.callRpc("stationPlayer", {
+      deviceId: "iot-station-1",
+      action: "play",
+    })) as { ok: boolean };
+    expect(result.ok).toBe(true);
+    const puts = quasar.calls.filter((call) => call.init?.method === "PUT");
+    const body = JSON.parse(String(puts.at(-1)?.init?.body)) as {
+      steps: { parameters: { items: { state: { value: unknown } }[] } }[];
+    };
+    expect(body.steps[0]?.parameters.items[0]?.state.value).toBe("продолжи");
+  });
+
+  it("panelHeartbeat запускает realtime и Glagol, dispose их закрывает", async () => {
+    const quasar = mockQuasarFetch();
+    const ws = fakeWsFactory();
+    const { host } = await load({
+      settings: { oauthToken: TOKEN, quasarCookie: QUASAR_COOKIE },
+      quasarFetch: quasar,
+      quasarWs: ws,
+      quasarDiscover: async () => discoveredStations(),
+    });
+
+    const heartbeat = (await host.harness.behavior.callRpc(
+      "panelHeartbeat",
+    )) as {
+      quasarConfigured: boolean;
+      realtimeConnected: boolean;
+      localStations: number;
+    };
+    expect(heartbeat.quasarConfigured).toBe(true);
+    await waitUntil(
+      () =>
+        ws.sockets.some((socket) => socket.url === QUASAR_UPDATES_URL) &&
+        ws.sockets.some((socket) => socket.url === "wss://192.168.1.10:8443"),
+    );
+
+    const stations = (await host.harness.behavior.callRpc("getStations")) as {
+      stations: { quasarId: string; mode: string }[];
+      realtimeConnected: boolean;
+    };
+    expect(stations.stations[0]?.mode).toBe("local");
+    expect(stations.realtimeConnected).toBe(true);
+
+    const player = (await host.harness.behavior.callRpc("stationPlayer", {
+      deviceId: "q1",
+      action: "pause",
+    })) as { ok: boolean };
+    expect(player.ok).toBe(true);
+    const glagolSocket = ws.sockets.find(
+      (socket) => socket.url === "wss://192.168.1.10:8443",
+    );
+    const sent = JSON.parse(glagolSocket?.sent.at(-1) ?? "{}") as {
+      payload?: { command?: string };
+    };
+    expect(sent.payload?.command).toBe("stop");
+
+    await host.harness.lifecycle.dispose();
+    expect(ws.sockets.every((socket) => socket.closed)).toBe(true);
+  });
+
+  it("голосовые уведомления озвучивают события и соблюдают cooldown", async () => {
+    const quasar = mockQuasarFetch();
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+        notifyOnThreadIdle: true,
+        notifyOnThreadFailed: true,
+        notifyOnInteraction: true,
+      },
+      quasarFetch: quasar,
+    });
+
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-1", title: "**Проверка**" }),
+      lastAssistantText: null,
+    });
+
+    const texts = (): unknown[] =>
+      quasar.calls
+        .filter((call) => call.init?.method === "PUT")
+        .map((call) => {
+          const body = JSON.parse(String(call.init?.body)) as {
+            steps: {
+              parameters: {
+                items: { state: { instance: string; value: { text: string } } }[];
+              };
+            }[];
+          };
+          return body.steps[0]?.parameters.items[0]?.state.value.text;
+        });
+    expect(texts()).toEqual(["Тред Проверка завершён"]);
+
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-1", title: "Проверка" }),
+      lastAssistantText: null,
+    });
+    expect(texts()).toHaveLength(1);
+
+    await host.harness.behavior.emitThreadEvent("thread.failed", {
+      thread: makeThreadResponse({ id: "thr-2", title: "Сломалось" }),
+      error: "boom",
+    });
+    expect(texts().at(-1)).toBe("Ошибка в треде Сломалось");
+
+    await host.harness.behavior.emitThreadEvent("interaction.pending", {
+      thread: makeThreadResponse({ id: "thr-3", title: "Вопрос" }),
+      interaction: {} as never,
+    });
+    expect(texts().at(-1)).toBe("Тред Вопрос ждёт вашего ответа");
+
+    const everything = JSON.stringify([
+      host.harness.inspection.logEntries,
+      host.harness.inspection.realtimeSignals,
+    ]);
+    expect(everything).not.toContain("session-secret-123");
+  });
+
+  it("не озвучивает выключенные события и санитизирует ошибки", async () => {
+    const quasar = mockQuasarFetch({ failWrites: true });
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+        notifyOnThreadIdle: false,
+        notifyOnThreadFailed: true,
+      },
+      quasarFetch: quasar,
+    });
+
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-off", title: "Тишина" }),
+      lastAssistantText: null,
+    });
+    expect(
+      quasar.calls.filter((call) => call.init?.method !== "GET"),
+    ).toHaveLength(0);
+
+    await host.harness.behavior.emitThreadEvent("thread.failed", {
+      thread: makeThreadResponse({ id: "thr-fail", title: "Ошибка" }),
+      error: "boom",
+    });
+    const logs = JSON.stringify(host.harness.inspection.logEntries);
+    expect(logs).toContain("Сессия Quasar истекла");
+    expect(logs).not.toContain("session-secret-123");
+  });
+
+  it("setNotifySettings сохраняет настройки", async () => {
+    const quasar = mockQuasarFetch();
+    const ws = fakeWsFactory();
+    const { host } = await load({
+      settings: { oauthToken: TOKEN, quasarCookie: QUASAR_COOKIE },
+      quasarFetch: quasar,
+      quasarWs: ws,
+      quasarDiscover: async () => [],
+    });
+
+    const result = await host.harness.behavior.callRpc("setNotifySettings", {
+      stationId: "iot-station-1",
+      onIdle: true,
+      onFailed: false,
+      onInteraction: true,
+    });
+    expect(result).toEqual({
+      ok: true,
+      notify: {
+        stationId: "iot-station-1",
+        onIdle: true,
+        onFailed: false,
+        onInteraction: true,
+      },
+    });
+
+    const stations = (await host.harness.behavior.callRpc("getStations")) as {
+      notify: unknown;
+    };
+    expect(stations.notify).toEqual({
+      stationId: "iot-station-1",
+      onIdle: true,
+      onFailed: false,
+      onInteraction: true,
+    });
+  });
+});
+
 describe("жизненный цикл и контракт", () => {
   it("onDispose очищает состояние без ошибок", async () => {
     const { host } = await load({ settings: { oauthToken: TOKEN } });
@@ -803,6 +1301,7 @@ describe("жизненный цикл и контракт", () => {
         /^@radix-ui\/react-(?:slot|checkbox|dialog)$/u,
         /^@testing-library\/react$/u,
         /^vitest(?:\/config)?$/u,
+        /^ws$/u,
       ],
     });
     expect(scan.violations).toEqual([]);

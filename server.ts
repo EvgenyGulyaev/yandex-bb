@@ -3,15 +3,41 @@ import { z } from "zod";
 import {
   connectionStateSchema,
   favoritesSchema,
+  notifySettingsSchema,
   smartHomeActionSchema,
   smartHomeSnapshotSchema,
+  smartHomeStationSchema,
   type ConnectionState,
   type Favorites,
+  type NotifySettings,
   type SmartHomeCapability,
   type SmartHomeSnapshot,
+  type StationPlayerState,
 } from "./src/shared/schema";
-import { OfficialYandexProvider } from "./src/provider/official-yandex";
+import {
+  OfficialYandexProvider,
+  connectionStateOf,
+} from "./src/provider/official-yandex";
 import type { SmartHomeProvider } from "./src/provider/types";
+import { QuasarSession } from "./src/quasar/session";
+import {
+  QuasarCloudClient,
+  type PlayerAction,
+  type QuasarSpeakerInfo,
+} from "./src/quasar/cloud";
+import {
+  QuasarRealtimeClient,
+  type QuasarWsFactory,
+} from "./src/quasar/realtime";
+import {
+  GlagolManager,
+  emptyPlayerState,
+  type GlagolCommandPayload,
+} from "./src/quasar/glagol";
+import {
+  discoverYandexStations,
+  type DiscoveredStation,
+} from "./src/quasar/mdns";
 
 export const rpcContract = defineRpcContract({
   getStatus: {
@@ -23,6 +49,9 @@ export const rpcContract = defineRpcContract({
       showOtherDevices: z.boolean(),
       hideOfflineDevices: z.boolean(),
       hideSensors: z.boolean(),
+      quasarConfigured: z.boolean(),
+      quasarRealtime: z.boolean(),
+      glagolLocal: z.boolean(),
     }),
   },
   getSnapshot: {
@@ -46,6 +75,72 @@ export const rpcContract = defineRpcContract({
       scenarioCount: z.number().int().optional(),
       error: z.string().optional(),
     }),
+  },
+  panelHeartbeat: {
+    input: z.null(),
+    output: z.object({
+      quasarConfigured: z.boolean(),
+      realtimeConnected: z.boolean(),
+      localStations: z.number().int(),
+    }),
+  },
+  quasarTestConnection: {
+    input: z.null(),
+    output: z.object({
+      ok: z.boolean(),
+      speakerCount: z.number().int().optional(),
+      localCount: z.number().int().optional(),
+      error: z.string().optional(),
+    }),
+  },
+  getStations: {
+    input: z.null(),
+    output: z.object({
+      quasarConfigured: z.boolean(),
+      realtimeConnected: z.boolean(),
+      stations: z.array(smartHomeStationSchema),
+      notify: notifySettingsSchema,
+      error: z.string().nullable(),
+    }),
+  },
+  stationSay: {
+    input: z
+      .object({
+        deviceId: z.string().min(1),
+        text: z.string().trim().min(1).max(300),
+      })
+      .strict(),
+    output: z.object({ ok: z.boolean(), error: z.string().optional() }),
+  },
+  stationCommand: {
+    input: z
+      .object({
+        deviceId: z.string().min(1),
+        text: z.string().trim().min(1).max(300),
+      })
+      .strict(),
+    output: z.object({ ok: z.boolean(), error: z.string().optional() }),
+  },
+  stationPlayer: {
+    input: z
+      .object({
+        deviceId: z.string().min(1),
+        action: z.enum(["play", "pause", "next", "prev", "volume"]),
+        volume: z.number().min(0).max(1).optional(),
+      })
+      .strict(),
+    output: z.object({ ok: z.boolean(), error: z.string().optional() }),
+  },
+  setNotifySettings: {
+    input: z
+      .object({
+        stationId: z.string().optional(),
+        onIdle: z.boolean().optional(),
+        onFailed: z.boolean().optional(),
+        onInteraction: z.boolean().optional(),
+      })
+      .strict(),
+    output: z.object({ ok: z.boolean(), notify: notifySettingsSchema }),
   },
   deviceAction: {
     input: z
@@ -115,6 +210,12 @@ export interface PluginDeps {
   fetchImpl?: typeof fetch;
   baseUrl?: string;
   probeOnlineStates?: boolean;
+  quasarFetchImpl?: typeof fetch;
+  quasarWsFactory?: QuasarWsFactory;
+  quasarDiscoverImpl?: (options?: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  }) => Promise<DiscoveredStation[]>;
 }
 
 export function createPlugin(deps: PluginDeps = {}) {
@@ -147,6 +248,41 @@ export function createPlugin(deps: PluginDeps = {}) {
         type: "boolean",
         label: "Скрывать датчики",
         default: true,
+      },
+      quasarCookie: {
+        type: "string",
+        label: "Cookie Яндекса (Quasar, опционально)",
+        secret: true,
+      },
+      quasarRealtime: {
+        type: "boolean",
+        label: "Quasar Realtime (WebSocket при открытой панели)",
+        default: true,
+      },
+      glagolLocal: {
+        type: "boolean",
+        label: "Локальное управление Станциями (Glagol Wi-Fi)",
+        default: true,
+      },
+      notifyStationId: {
+        type: "string",
+        label: "Станция для голосовых уведомлений BB",
+        default: "",
+      },
+      notifyOnThreadIdle: {
+        type: "boolean",
+        label: "Озвучивать завершение треда BB",
+        default: false,
+      },
+      notifyOnThreadFailed: {
+        type: "boolean",
+        label: "Озвучивать ошибку треда BB",
+        default: false,
+      },
+      notifyOnInteraction: {
+        type: "boolean",
+        label: "Озвучивать ожидание ответа в BB",
+        default: false,
       },
     });
 
@@ -442,17 +578,339 @@ export function createPlugin(deps: PluginDeps = {}) {
         : { deviceIds: [], groupIds: [], scenarioIds: [] };
     }
 
+    const PANEL_LEASE_MS = 75_000;
+    const QUASAR_DEVICES_TTL_MS = 5_000;
+    const NOTIFY_COOLDOWN_MS = 5_000;
+
+    let leaseExpiresAt = 0;
+    let leaseTimer: ReturnType<typeof setTimeout> | null = null;
+    let quasarSession: QuasarSession | null = null;
+    let quasarCloud: QuasarCloudClient | null = null;
+    let quasarCookieKey: string | null = null;
+    let quasarRealtimeClient: QuasarRealtimeClient | null = null;
+    let quasarGlagol: GlagolManager | null = null;
+    let quasarRealtimeConnected = false;
+    let quasarLocalStations = 0;
+    let quasarSpeakers: QuasarSpeakerInfo[] = [];
+    let quasarSpeakersAt = 0;
+    let quasarUpdatesUrl: string | null = null;
+    let quasarSpeakersInflight: Promise<QuasarSpeakerInfo[]> | null = null;
+    const quasarPlayerStates = new Map<string, StationPlayerState>();
+    const notifyCooldowns = new Map<string, number>();
+
+    type SettingsValues = Awaited<ReturnType<typeof settings.get>>;
+
+    function quasarCookie(): string {
+      const value = settingsValues.quasarCookie;
+      return typeof value === "string" ? value.trim() : "";
+    }
+
+    function isQuasarConfigured(): boolean {
+      return quasarCookie() !== "";
+    }
+
+    function notifySettingsFrom(values: SettingsValues): NotifySettings {
+      return {
+        stationId:
+          typeof values.notifyStationId === "string"
+            ? values.notifyStationId.trim()
+            : "",
+        onIdle: values.notifyOnThreadIdle === true,
+        onFailed: values.notifyOnThreadFailed === true,
+        onInteraction: values.notifyOnInteraction === true,
+      };
+    }
+
+    function quasarError(cause: unknown): string {
+      const raw = cause instanceof Error ? cause.message : String(cause);
+      return quasarSession === null
+        ? raw.slice(0, 300)
+        : quasarSession.sanitize(raw);
+    }
+
+    function getQuasarClients(): {
+      session: QuasarSession;
+      cloud: QuasarCloudClient;
+    } | null {
+      const cookie = quasarCookie();
+      if (cookie === "") return null;
+      if (
+        quasarSession !== null &&
+        quasarCloud !== null &&
+        quasarCookieKey === cookie
+      ) {
+        return { session: quasarSession, cloud: quasarCloud };
+      }
+      stopQuasarClients();
+      const session = new QuasarSession({
+        rawCookie: cookie,
+        ...(deps.quasarFetchImpl === undefined
+          ? {}
+          : { fetchImpl: deps.quasarFetchImpl }),
+      });
+      const cloud = new QuasarCloudClient({ session });
+      quasarSession = session;
+      quasarCloud = cloud;
+      quasarCookieKey = cookie;
+      quasarSpeakers = [];
+      quasarSpeakersAt = 0;
+      quasarUpdatesUrl = null;
+      quasarSpeakersInflight = null;
+      return { session, cloud };
+    }
+
+    function stopQuasarClients(): void {
+      if (quasarRealtimeClient !== null) {
+        quasarRealtimeClient.stop();
+        quasarRealtimeClient = null;
+      }
+      quasarRealtimeConnected = false;
+      if (quasarGlagol !== null) {
+        quasarGlagol.stop();
+        quasarGlagol = null;
+      }
+      quasarLocalStations = 0;
+      quasarPlayerStates.clear();
+    }
+
+    function resetQuasarClients(): void {
+      stopQuasarClients();
+      quasarSession = null;
+      quasarCloud = null;
+      quasarCookieKey = null;
+      quasarSpeakers = [];
+      quasarSpeakersAt = 0;
+      quasarUpdatesUrl = null;
+      quasarSpeakersInflight = null;
+    }
+
+    async function loadQuasarSpeakers(
+      force = false,
+    ): Promise<QuasarSpeakerInfo[]> {
+      const clients = getQuasarClients();
+      if (clients === null) {
+        throw new Error(
+          "Cookie Яндекса не задан. Добавьте его в настройках плагина.",
+        );
+      }
+      const now = Date.now();
+      if (
+        !force &&
+        quasarSpeakers.length > 0 &&
+        now - quasarSpeakersAt < QUASAR_DEVICES_TTL_MS
+      ) {
+        return quasarSpeakers;
+      }
+      if (!force && quasarSpeakersInflight !== null) {
+        return quasarSpeakersInflight;
+      }
+      const request = clients.cloud
+        .fetchDevicesAndUpdatesUrl()
+        .then((result) => {
+          quasarSpeakers = result.speakers;
+          quasarSpeakersAt = Date.now();
+          quasarUpdatesUrl = result.updatesUrl;
+          return result.speakers;
+        })
+        .finally(() => {
+          if (quasarSpeakersInflight === request) quasarSpeakersInflight = null;
+        });
+      quasarSpeakersInflight = request;
+      return request;
+    }
+
+    function ensureQuasarRealtime(clients: {
+      session: QuasarSession;
+      cloud: QuasarCloudClient;
+    }): void {
+      if (settingsValues.quasarRealtime !== true) return;
+      if (quasarRealtimeClient !== null) return;
+      const client = new QuasarRealtimeClient({
+        getUpdatesUrl: async () => {
+          await loadQuasarSpeakers();
+          return quasarUpdatesUrl;
+        },
+        getCookieHeader: () => clients.session.cookieHeader,
+        onDeviceStates: (devices) => {
+          for (const device of devices) {
+            const state = connectionStateOf(device.state);
+            if (state !== "unknown") {
+              rememberConnectionState(device.id, state);
+            }
+          }
+          publishStateChanged("quasar-realtime");
+        },
+        onStatusChange: (connected) => {
+          quasarRealtimeConnected = connected;
+        },
+        ...(deps.quasarWsFactory === undefined
+          ? {}
+          : { wsFactory: deps.quasarWsFactory }),
+      });
+      quasarRealtimeClient = client;
+      client.start();
+    }
+
+    function ensureQuasarGlagol(clients: {
+      session: QuasarSession;
+      cloud: QuasarCloudClient;
+    }): GlagolManager | null {
+      if (settingsValues.glagolLocal !== true) return null;
+      if (quasarGlagol !== null) return quasarGlagol;
+      quasarGlagol = new GlagolManager({
+        session: clients.session,
+        onStationUpdate: (update) => {
+          quasarPlayerStates.set(update.quasarId, update.player);
+          quasarLocalStations = quasarGlagol?.connectedCount ?? 0;
+        },
+        ...(deps.quasarDiscoverImpl === undefined
+          ? {}
+          : { discoverImpl: deps.quasarDiscoverImpl }),
+        ...(deps.quasarWsFactory === undefined
+          ? {}
+          : { wsFactory: deps.quasarWsFactory }),
+      });
+      return quasarGlagol;
+    }
+
+    async function startQuasarServices(): Promise<void> {
+      const clients = getQuasarClients();
+      if (clients === null) {
+        stopQuasarClients();
+        return;
+      }
+      ensureQuasarRealtime(clients);
+      const manager = ensureQuasarGlagol(clients);
+      if (manager === null) return;
+      const speakers = await loadQuasarSpeakers();
+      await manager.sync(
+        speakers.map((speaker) => ({
+          quasarId: speaker.quasarId,
+          platform: speaker.platform,
+        })),
+      );
+      quasarLocalStations = manager.connectedCount;
+    }
+
+    function usePanelLease(): void {
+      leaseExpiresAt = Date.now() + PANEL_LEASE_MS;
+      if (leaseTimer !== null) clearTimeout(leaseTimer);
+      leaseTimer = setTimeout(() => {
+        leaseTimer = null;
+        leaseExpiresAt = 0;
+        stopQuasarClients();
+      }, PANEL_LEASE_MS);
+      leaseTimer.unref?.();
+    }
+
+    async function activateQuasar(): Promise<void> {
+      usePanelLease();
+      if (!isQuasarConfigured()) {
+        stopQuasarClients();
+        return;
+      }
+      try {
+        await startQuasarServices();
+      } catch (cause) {
+        bb.log.warn(`[quasar] не удалось запустить сервисы: ${quasarError(cause)}`);
+      }
+    }
+
+    function applyQuasarFeatures(snapshot: SmartHomeSnapshot): SmartHomeSnapshot {
+      const configured = isQuasarConfigured();
+      return {
+        ...snapshot,
+        features: {
+          ...snapshot.features,
+          stationTts: configured,
+          stationCommands: configured,
+          realtimePush: configured && settingsValues.quasarRealtime === true,
+        },
+      };
+    }
+
+    async function notifyThread(
+      kind: "idle" | "failed" | "interaction",
+      thread: {
+        id: string;
+        title: string | null;
+        titleFallback: string | null;
+      },
+    ): Promise<void> {
+      if (!isQuasarConfigured()) return;
+      const notify = notifySettingsFrom(settingsValues);
+      if (notify.stationId === "") return;
+      const enabled =
+        kind === "idle"
+          ? notify.onIdle
+          : kind === "failed"
+            ? notify.onFailed
+            : notify.onInteraction;
+      if (!enabled) return;
+      const now = Date.now();
+      const last = notifyCooldowns.get(thread.id) ?? 0;
+      if (now - last < NOTIFY_COOLDOWN_MS) return;
+      notifyCooldowns.set(thread.id, now);
+
+      const title = cleanThreadTitle(thread.title ?? thread.titleFallback);
+      const message =
+        kind === "idle"
+          ? title === ""
+            ? "Тред завершён"
+            : `Тред ${title} завершён`
+          : kind === "failed"
+            ? title === ""
+              ? "Ошибка в треде"
+              : `Ошибка в треде ${title}`
+            : title === ""
+              ? "Тред ждёт вашего ответа"
+              : `Тред ${title} ждёт вашего ответа`;
+
+      try {
+        const clients = getQuasarClients();
+        if (clients === null) return;
+        await clients.cloud.say(notify.stationId, message);
+      } catch (cause) {
+        bb.log.warn(
+          `[quasar] голосовое уведомление не отправлено: ${quasarError(cause)}`,
+        );
+      }
+    }
+
+    bb.events.on("thread.idle", async ({ thread }) => {
+      await notifyThread("idle", thread);
+    });
+    bb.events.on("thread.failed", async ({ thread }) => {
+      await notifyThread("failed", thread);
+    });
+    bb.events.on("interaction.pending", async ({ thread }) => {
+      await notifyThread("interaction", thread);
+    });
+
+
     settings.onChange((next, previous) => {
       const tokenChanged = next.oauthToken !== previous.oauthToken;
+      const quasarChanged =
+        next.quasarCookie !== previous.quasarCookie ||
+        next.quasarRealtime !== previous.quasarRealtime ||
+        next.glagolLocal !== previous.glagolLocal;
       settingsValues = next;
       abortProbe();
       if (tokenChanged) {
         clearOnlineCache();
         void bb.storage.kv.set(ONLINE_STATES_KEY, {}).catch(() => {});
       }
+      if (quasarChanged) {
+        resetQuasarClients();
+        usePanelLeaseIfActive();
+      }
       invalidateCache();
       publishStateChanged("settings");
     });
+
+    function usePanelLeaseIfActive(): void {
+      if (leaseExpiresAt > Date.now()) usePanelLease();
+    }
 
     bb.rpc.register(rpcContract, {
       getStatus: async () => {
@@ -465,6 +923,9 @@ export function createPlugin(deps: PluginDeps = {}) {
           showOtherDevices: current.showOtherDevices,
           hideOfflineDevices: current.hideOfflineDevices,
           hideSensors: current.hideSensors,
+          quasarConfigured: isQuasarConfigured(),
+          quasarRealtime: current.quasarRealtime === true,
+          glagolLocal: current.glagolLocal === true,
         };
       },
 
@@ -492,7 +953,7 @@ export function createPlugin(deps: PluginDeps = {}) {
           startProbe(activeProvider, snapshot, current.hideSensors, force === true);
           return {
             configured: true,
-            snapshot: applyOnlineCache(snapshot),
+            snapshot: applyQuasarFeatures(applyOnlineCache(snapshot)),
             ...base,
             error: null,
           };
@@ -500,7 +961,9 @@ export function createPlugin(deps: PluginDeps = {}) {
           return {
             configured: true,
             snapshot:
-              cachedSnapshot === null ? null : applyOnlineCache(cachedSnapshot),
+              cachedSnapshot === null
+                ? null
+                : applyQuasarFeatures(applyOnlineCache(cachedSnapshot)),
             ...base,
             error: errorMessage(cause),
           };
@@ -533,6 +996,197 @@ export function createPlugin(deps: PluginDeps = {}) {
         } catch (cause) {
           return { ok: false, error: errorMessage(cause) };
         }
+      },
+
+      panelHeartbeat: async () => {
+        await activateQuasar();
+        return {
+          quasarConfigured: isQuasarConfigured(),
+          realtimeConnected: quasarRealtimeConnected,
+          localStations: quasarGlagol?.connectedCount ?? quasarLocalStations,
+        };
+      },
+
+      quasarTestConnection: async () => {
+        if (!isQuasarConfigured()) {
+          return {
+            ok: false,
+            error:
+              "Cookie Яндекса не задан. Добавьте его в настройках плагина.",
+          };
+        }
+        try {
+          const clients = getQuasarClients();
+          if (clients === null) {
+            return { ok: false, error: "Cookie Яндекса не задан." };
+          }
+          const result = await clients.cloud.fetchDevicesAndUpdatesUrl();
+          let localCount = 0;
+          if (settingsValues.glagolLocal === true) {
+            const discover = deps.quasarDiscoverImpl ?? discoverYandexStations;
+            try {
+              localCount = (await discover({ timeoutMs: 2_500 })).length;
+            } catch {
+              localCount = 0;
+            }
+          }
+          return {
+            ok: true,
+            speakerCount: result.speakers.length,
+            localCount,
+          };
+        } catch (cause) {
+          return { ok: false, error: quasarError(cause) };
+        }
+      },
+
+      getStations: async () => {
+        const notify = notifySettingsFrom(settingsValues);
+        if (!isQuasarConfigured()) {
+          return {
+            quasarConfigured: false,
+            realtimeConnected: false,
+            stations: [],
+            notify,
+            error: null,
+          };
+        }
+        usePanelLease();
+        try {
+          const clients = getQuasarClients();
+          if (clients === null) {
+            return {
+              quasarConfigured: false,
+              realtimeConnected: false,
+              stations: [],
+              notify,
+              error: null,
+            };
+          }
+          ensureQuasarRealtime(clients);
+          const manager = ensureQuasarGlagol(clients);
+          const speakers = await loadQuasarSpeakers();
+          if (manager !== null) {
+            await manager.sync(
+              speakers.map((speaker) => ({
+                quasarId: speaker.quasarId,
+                platform: speaker.platform,
+              })),
+            );
+            quasarLocalStations = manager.connectedCount;
+          }
+          const stations = speakers.map((speaker) => ({
+            id: speaker.id,
+            quasarId: speaker.quasarId,
+            platform: speaker.platform,
+            name: speaker.name,
+            roomId: speaker.roomId,
+            householdId: speaker.householdId,
+            online: speaker.online,
+            mode: manager?.isConnected(speaker.quasarId)
+              ? ("local" as const)
+              : ("cloud" as const),
+            player:
+              manager?.getPlayerState(speaker.quasarId) ??
+              quasarPlayerStates.get(speaker.quasarId) ??
+              emptyPlayerState(),
+          }));
+          return {
+            quasarConfigured: true,
+            realtimeConnected: quasarRealtimeConnected,
+            stations,
+            notify,
+            error: null,
+          };
+        } catch (cause) {
+          return {
+            quasarConfigured: true,
+            realtimeConnected: quasarRealtimeConnected,
+            stations: [],
+            notify,
+            error: quasarError(cause),
+          };
+        }
+      },
+
+      stationSay: async ({ deviceId, text }) => {
+        if (!isQuasarConfigured()) {
+          return { ok: false, error: "Cookie Яндекса не задан." };
+        }
+        try {
+          const clients = getQuasarClients();
+          if (clients === null) {
+            return { ok: false, error: "Cookie Яндекса не задан." };
+          }
+          await clients.cloud.say(deviceId, text);
+          return { ok: true };
+        } catch (cause) {
+          return { ok: false, error: quasarError(cause) };
+        }
+      },
+
+      stationCommand: async ({ deviceId, text }) => {
+        if (!isQuasarConfigured()) {
+          return { ok: false, error: "Cookie Яндекса не задан." };
+        }
+        try {
+          const clients = getQuasarClients();
+          if (clients === null) {
+            return { ok: false, error: "Cookie Яндекса не задан." };
+          }
+          await clients.cloud.sendTextCommand(deviceId, text);
+          return { ok: true };
+        } catch (cause) {
+          return { ok: false, error: quasarError(cause) };
+        }
+      },
+
+      stationPlayer: async ({ deviceId, action, volume }) => {
+        if (!isQuasarConfigured()) {
+          return { ok: false, error: "Cookie Яндекса не задан." };
+        }
+        const manager = quasarGlagol;
+        if (manager !== null && manager.isConnected(deviceId)) {
+          try {
+            await manager.sendCommand(deviceId, glagolPayload(action, volume));
+            return { ok: true };
+          } catch {
+            // локальная команда не прошла — пробуем облако
+          }
+        }
+        try {
+          const clients = getQuasarClients();
+          if (clients === null) {
+            return { ok: false, error: "Cookie Яндекса не задан." };
+          }
+          await clients.cloud.cloudPlayerAction(deviceId, action, volume);
+          return { ok: true };
+        } catch (cause) {
+          return { ok: false, error: quasarError(cause) };
+        }
+      },
+
+      setNotifySettings: async ({
+        stationId,
+        onIdle,
+        onFailed,
+        onInteraction,
+      }) => {
+        const patch: Partial<{
+          notifyStationId: string;
+          notifyOnThreadIdle: boolean;
+          notifyOnThreadFailed: boolean;
+          notifyOnInteraction: boolean;
+        }> = {};
+        if (stationId !== undefined) patch.notifyStationId = stationId;
+        if (onIdle !== undefined) patch.notifyOnThreadIdle = onIdle;
+        if (onFailed !== undefined) patch.notifyOnThreadFailed = onFailed;
+        if (onInteraction !== undefined) {
+          patch.notifyOnInteraction = onInteraction;
+        }
+        const next = await settings.experimental_set(patch);
+        settingsValues = next;
+        return { ok: true, notify: notifySettingsFrom(next) };
       },
 
       deviceAction: async ({ deviceId, actions }) => {
@@ -652,9 +1306,47 @@ export function createPlugin(deps: PluginDeps = {}) {
       clearOnlineCache();
       inflight = null;
       invalidateCache();
+      if (leaseTimer !== null) {
+        clearTimeout(leaseTimer);
+        leaseTimer = null;
+      }
+      leaseExpiresAt = 0;
+      resetQuasarClients();
+      notifyCooldowns.clear();
       bb.log.info("disposed");
     });
   };
+}
+
+function glagolPayload(
+  action: PlayerAction,
+  volume?: number,
+): GlagolCommandPayload {
+  switch (action) {
+    case "play":
+      return { command: "play" };
+    case "pause":
+      return { command: "stop" };
+    case "next":
+      return { command: "next" };
+    case "prev":
+      return { command: "prev" };
+    case "volume":
+      return {
+        command: "setVolume",
+        volume: Math.round((volume ?? 0) * 10) / 10,
+      };
+  }
+}
+
+function cleanThreadTitle(raw: string | null): string {
+  if (raw === null) return "";
+  const cleaned = raw
+    .replace(/```[\s\S]*?```/gu, " ")
+    .replace(/[*_`#>~|\[\]]/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+  return cleaned.length > 60 ? `${cleaned.slice(0, 59)}…` : cleaned;
 }
 
 function probeDelay(ms: number, signal: AbortSignal): Promise<void> {

@@ -221,3 +221,38 @@ export const smartHomeActionSchema = z.discriminatedUnion("kind", [
 ]);
 
 export type SmartHomeAction = z.infer<typeof smartHomeActionSchema>;
+
+export const stationPlayerStateSchema = z.object({
+  playing: z.boolean(),
+  volume: z.number().min(0).max(1).nullable(),
+  aliceState: z.string().nullable(),
+  title: z.string().nullable(),
+  subtitle: z.string().nullable(),
+  hasNext: z.boolean(),
+  hasPrev: z.boolean(),
+});
+
+export type StationPlayerState = z.infer<typeof stationPlayerStateSchema>;
+
+export const smartHomeStationSchema = z.object({
+  id: z.string(),
+  quasarId: z.string(),
+  platform: z.string(),
+  name: z.string(),
+  roomId: z.string().nullable(),
+  householdId: z.string().nullable(),
+  online: z.boolean(),
+  mode: z.enum(["local", "cloud"]),
+  player: stationPlayerStateSchema,
+});
+
+export type SmartHomeStation = z.infer<typeof smartHomeStationSchema>;
+
+export const notifySettingsSchema = z.object({
+  stationId: z.string(),
+  onIdle: z.boolean(),
+  onFailed: z.boolean(),
+  onInteraction: z.boolean(),
+});
+
+export type NotifySettings = z.infer<typeof notifySettingsSchema>;
