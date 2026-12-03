@@ -4,6 +4,7 @@ import type {
   SmartHomeDevice,
   SmartHomeGroup,
   SmartHomeProperty,
+  SmartHomeSnapshot,
 } from "../shared/schema";
 
 export const SCENE_LABELS: Record<string, string> = {
@@ -93,6 +94,39 @@ export function isOfflineDevice(
   device: Pick<SmartHomeDevice, "connectionState">,
 ): boolean {
   return device.connectionState === "offline";
+}
+
+export function isSensorDevice(device: Pick<SmartHomeDevice, "type">): boolean {
+  return (
+    device.type === "devices.types.sensor" ||
+    device.type.startsWith("devices.types.sensor.")
+  );
+}
+
+export function primaryHouseholdId(
+  snapshot: Pick<SmartHomeSnapshot, "households" | "devices">,
+): string {
+  if (snapshot.households.length <= 1) return "all";
+  const counts = new Map<string, number>();
+  for (const household of snapshot.households) {
+    counts.set(household.id, 0);
+  }
+  for (const device of snapshot.devices) {
+    if (device.householdId === null) continue;
+    const current = counts.get(device.householdId);
+    if (current === undefined) continue;
+    counts.set(device.householdId, current + 1);
+  }
+  let best = snapshot.households[0]!;
+  let bestCount = counts.get(best.id) ?? 0;
+  for (const household of snapshot.households) {
+    const count = counts.get(household.id) ?? 0;
+    if (count > bestCount) {
+      best = household;
+      bestCount = count;
+    }
+  }
+  return best.id;
 }
 
 export function formatPropertyValue(property: SmartHomeProperty): string {

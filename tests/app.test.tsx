@@ -82,6 +82,7 @@ function renderDashboard(overrides: {
   runScenario?: (input: { scenarioId: string }) => unknown;
   toggleFavorite?: (input: { kind: string; id: string }) => unknown;
   hideOfflineDevices?: boolean;
+  hideSensors?: boolean;
 } = {}): RenderedSlot {
   return renderSlot(panel, { subPath: "" }, {
     rpc: {
@@ -92,6 +93,7 @@ function renderDashboard(overrides: {
         pollIntervalSec: 0,
         showOtherDevices: true,
         hideOfflineDevices: overrides.hideOfflineDevices ?? true,
+        hideSensors: overrides.hideSensors ?? true,
         error: null,
       }),
       getStatus: () => ({
@@ -100,6 +102,7 @@ function renderDashboard(overrides: {
         pollIntervalSec: 0,
         showOtherDevices: true,
         hideOfflineDevices: true,
+        hideSensors: true,
       }),
       testConnection: () => ({ ok: true, deviceCount: 2, scenarioCount: 2 }),
       deviceAction: (input: { deviceId: string; actions: unknown[] }) =>
@@ -118,6 +121,7 @@ function renderDashboard(overrides: {
 }
 
 const COLLAPSED_KEY = "test-plugin:collapsed-sections";
+const HOUSEHOLD_KEY = "test-plugin:household";
 
 function sectionHeader(name: RegExp): HTMLElement {
   const header = screen
@@ -300,6 +304,7 @@ describe("панель «Умный дом»", () => {
           pollIntervalSec: 0,
           showOtherDevices: true,
           hideOfflineDevices: true,
+          hideSensors: true,
           error: null,
         }),
         getStatus: () => ({
@@ -308,6 +313,7 @@ describe("панель «Умный дом»", () => {
           pollIntervalSec: 0,
           showOtherDevices: true,
           hideOfflineDevices: true,
+          hideSensors: true,
         }),
         testConnection: () => ({ ok: true }),
         deviceAction: () => ({ ok: true }),
@@ -431,6 +437,7 @@ describe("панель «Умный дом»", () => {
           pollIntervalSec: 0,
           showOtherDevices: true,
           hideOfflineDevices: true,
+          hideSensors: true,
           error: "Сервис временно недоступен",
         }),
         getStatus: () => ({
@@ -439,6 +446,7 @@ describe("панель «Умный дом»", () => {
           pollIntervalSec: 0,
           showOtherDevices: true,
           hideOfflineDevices: true,
+          hideSensors: true,
         }),
         testConnection: () => ({ ok: false, error: "нет" }),
         deviceAction: () => ({ ok: true }),
@@ -585,6 +593,7 @@ describe("панель «Умный дом»", () => {
       ],
     };
     renderDashboard({ snapshot: multi });
+    fireEvent.click(await screen.findByRole("button", { name: "Все дома" }));
     await screen.findByText("Лампа на даче");
 
     fireEvent.click(screen.getByRole("button", { name: "Кухня 1" }));
@@ -639,6 +648,7 @@ describe("панель «Умный дом»", () => {
     };
     renderDashboard({ snapshot: duplicated });
 
+    fireEvent.click(await screen.findByRole("button", { name: "Все дома" }));
     await screen.findByText("Лампа в доме 2");
     expect(
       screen.getAllByRole("button", { name: /Зал · Дом 1/ }).length,
@@ -649,6 +659,123 @@ describe("панель «Умный дом»", () => {
     expect(screen.getAllByText("Зал · Дом 1").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Зал · Дом 2").length).toBeGreaterThan(0);
     expect(screen.queryByText("Игровая")).toBeNull();
+  });
+
+  it("по умолчанию открывает дом с наибольшим числом устройств", async () => {
+    const multi: SmartHomeSnapshot = {
+      ...snapshot,
+      households: [
+        { id: "hh", name: "Дом" },
+        { id: "hh2", name: "Дача" },
+      ],
+      rooms: [
+        { id: "room", name: "Кухня", householdId: "hh" },
+        { id: "room-2", name: "Спальня", householdId: "hh2" },
+      ],
+      groups: [],
+      scenarios: [],
+      devices: [
+        ...snapshot.devices,
+        {
+          id: "dev-dacha",
+          name: "Лампа на даче",
+          type: "devices.types.light",
+          category: "light",
+          roomId: "room-2",
+          householdId: "hh2",
+          groupIds: [],
+          capabilities: [{ kind: "on_off", retrievable: true, split: false, on: true }],
+          properties: [],
+          lastUpdated: null,
+          connectionState: "online",
+        },
+      ],
+    };
+
+    expect(localStorage.getItem(HOUSEHOLD_KEY)).toBeNull();
+    renderDashboard({ snapshot: multi });
+
+    await screen.findByText("Люстра");
+    expect(screen.queryByText("Лампа на даче")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Дом" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Все дома" }));
+
+    expect(await screen.findByText("Лампа на даче")).toBeTruthy();
+    expect(localStorage.getItem(HOUSEHOLD_KEY)).toBe("all");
+  });
+
+  it("скрывает датчики при hideSensors и показывает при отключении", async () => {
+    const withSensors: SmartHomeSnapshot = {
+      ...snapshot,
+      devices: [
+        ...snapshot.devices,
+        {
+          id: "dev-sensor",
+          name: "Датчик температуры",
+          type: "devices.types.sensor",
+          category: "other",
+          roomId: "room",
+          householdId: "hh",
+          groupIds: [],
+          capabilities: [],
+          properties: [
+            { instance: "temperature", kind: "float", value: 22.5, unit: "celsius" },
+          ],
+          lastUpdated: null,
+          connectionState: "online",
+        },
+        {
+          id: "dev-motion",
+          name: "Датчик движения",
+          type: "devices.types.sensor.motion",
+          category: "other",
+          roomId: "room",
+          householdId: "hh",
+          groupIds: [],
+          capabilities: [],
+          properties: [],
+          lastUpdated: null,
+          connectionState: "online",
+        },
+      ],
+    };
+
+    renderDashboard({ snapshot: withSensors, hideSensors: true });
+    await screen.findByText("Люстра");
+    expect(screen.queryByText("Датчик температуры")).toBeNull();
+    expect(screen.queryByText("Датчик движения")).toBeNull();
+    expect(screen.queryByText("Без управления")).toBeNull();
+  });
+
+  it("показывает датчики в секции «Без управления» при hideSensors=false", async () => {
+    const withSensors: SmartHomeSnapshot = {
+      ...snapshot,
+      devices: [
+        ...snapshot.devices,
+        {
+          id: "dev-motion",
+          name: "Датчик движения",
+          type: "devices.types.sensor.motion",
+          category: "other",
+          roomId: "room",
+          householdId: "hh",
+          groupIds: [],
+          capabilities: [],
+          properties: [],
+          lastUpdated: null,
+          connectionState: "online",
+        },
+      ],
+    };
+
+    renderDashboard({ snapshot: withSensors, hideSensors: false });
+    await screen.findByText("Люстра");
+
+    fireEvent.click(sectionHeader(/^Без управления/));
+    expect(await screen.findByText("Датчик движения")).toBeTruthy();
   });
 
   it("переключает всю комнату мастер-тумблером через batchDeviceAction", async () => {

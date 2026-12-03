@@ -126,6 +126,7 @@ describe("плагин без токена", () => {
       pollIntervalSec: 15,
       showOtherDevices: true,
       hideOfflineDevices: true,
+      hideSensors: true,
     });
   });
 
@@ -395,6 +396,30 @@ describe("настройки", () => {
       showOtherDevices: boolean;
     };
     expect(status.showOtherDevices).toBe(false);
+  });
+
+  it("hideSensors по умолчанию true и переключается настройкой", async () => {
+    const defaults = await load({ settings: { oauthToken: TOKEN } });
+    const defaultStatus = (await defaults.host.harness.behavior.callRpc(
+      "getStatus",
+    )) as { hideSensors: boolean };
+    expect(defaultStatus.hideSensors).toBe(true);
+    const defaultSnapshot = (await defaults.host.harness.behavior.callRpc(
+      "getSnapshot",
+      {},
+    )) as { hideSensors: boolean };
+    expect(defaultSnapshot.hideSensors).toBe(true);
+
+    const off = await load({ settings: { oauthToken: TOKEN, hideSensors: false } });
+    const offStatus = (await off.host.harness.behavior.callRpc("getStatus")) as {
+      hideSensors: boolean;
+    };
+    expect(offStatus.hideSensors).toBe(false);
+    const offSnapshot = (await off.host.harness.behavior.callRpc(
+      "getSnapshot",
+      {},
+    )) as { hideSensors: boolean };
+    expect(offSnapshot.hideSensors).toBe(false);
   });
 });
 

@@ -13,6 +13,7 @@ export interface SmartHomeViewState {
   pollIntervalSec: number;
   showOtherDevices: boolean;
   hideOfflineDevices: boolean;
+  hideSensors: boolean;
   error: string | null;
 }
 
@@ -29,6 +30,7 @@ const INITIAL_STATE: SmartHomeViewState = {
   pollIntervalSec: 15,
   showOtherDevices: true,
   hideOfflineDevices: true,
+  hideSensors: true,
   error: null,
 };
 
@@ -60,6 +62,7 @@ export function useSmartHome() {
           pollIntervalSec: result.pollIntervalSec,
           showOtherDevices: result.showOtherDevices,
           hideOfflineDevices: result.hideOfflineDevices,
+          hideSensors: result.hideSensors,
           error: result.error,
         });
       } catch (cause) {

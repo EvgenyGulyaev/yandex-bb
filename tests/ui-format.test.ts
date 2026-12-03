@@ -9,6 +9,8 @@ import {
   hsvToRgb,
   isCapabilitiesActive,
   isOfflineDevice,
+  isSensorDevice,
+  primaryHouseholdId,
   rgbToHex,
   rgbToHsv,
   sceneLabel,
@@ -16,7 +18,7 @@ import {
 } from "../src/ui/format";
 import { scenarioIcon } from "../src/ui/ScenarioGrid";
 import { applyActions } from "../src/ui/optimistic";
-import type { SmartHomeCapability } from "../src/shared/schema";
+import type { SmartHomeCapability, SmartHomeDevice } from "../src/shared/schema";
 
 describe("format", () => {
   it("переводит названия сцен и оставляет неизвестные как есть", () => {
@@ -112,6 +114,70 @@ describe("цвет состояния", () => {
     expect(isOfflineDevice({ connectionState: "offline" })).toBe(true);
     expect(isOfflineDevice({ connectionState: "online" })).toBe(false);
     expect(isOfflineDevice({ connectionState: "unknown" })).toBe(false);
+  });
+});
+
+describe("isSensorDevice", () => {
+  it("распознаёт датчики по типу", () => {
+    expect(isSensorDevice({ type: "devices.types.sensor" })).toBe(true);
+    expect(isSensorDevice({ type: "devices.types.sensor.motion" })).toBe(true);
+    expect(isSensorDevice({ type: "devices.types.light" })).toBe(false);
+  });
+});
+
+function deviceFixture(id: string, householdId: string | null): SmartHomeDevice {
+  return {
+    id,
+    name: id,
+    type: "devices.types.light",
+    category: "light",
+    roomId: null,
+    householdId,
+    groupIds: [],
+    capabilities: [],
+    properties: [],
+    lastUpdated: null,
+    connectionState: "online",
+  };
+}
+
+describe("primaryHouseholdId", () => {
+  it("возвращает all для 0 и 1 дома", () => {
+    expect(primaryHouseholdId({ households: [], devices: [] })).toBe("all");
+    expect(
+      primaryHouseholdId({
+        households: [{ id: "hh", name: "Дом" }],
+        devices: [deviceFixture("a", "hh")],
+      }),
+    ).toBe("all");
+  });
+
+  it("выбирает дом с наибольшим числом устройств", () => {
+    expect(
+      primaryHouseholdId({
+        households: [
+          { id: "hh1", name: "Дом 1" },
+          { id: "hh2", name: "Дом 2" },
+        ],
+        devices: [
+          deviceFixture("a", "hh1"),
+          deviceFixture("b", "hh2"),
+          deviceFixture("c", "hh2"),
+        ],
+      }),
+    ).toBe("hh2");
+  });
+
+  it("при равенстве берёт первый по порядку", () => {
+    expect(
+      primaryHouseholdId({
+        households: [
+          { id: "hh1", name: "Дом 1" },
+          { id: "hh2", name: "Дом 2" },
+        ],
+        devices: [deviceFixture("a", "hh1"), deviceFixture("b", "hh2")],
+      }),
+    ).toBe("hh1");
   });
 });
 

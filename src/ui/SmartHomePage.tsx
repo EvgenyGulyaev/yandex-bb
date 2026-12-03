@@ -17,6 +17,8 @@ import {
   groupCapabilities,
   isCapabilitiesActive,
   isOfflineDevice,
+  isSensorDevice,
+  primaryHouseholdId,
 } from "./format";
 import { CollapsibleSection, useCollapsedSections } from "./CollapsibleSection";
 import { OAuthGuide } from "./OAuthSetupCard";
@@ -58,12 +60,12 @@ function isReadonlyDevice(device: SmartHomeDevice): boolean {
   );
 }
 
-function readHousehold(storageKey: string): string {
-  if (typeof window === "undefined") return "all";
+function readHousehold(storageKey: string): string | null {
+  if (typeof window === "undefined") return null;
   try {
-    return window.localStorage.getItem(storageKey) ?? "all";
+    return window.localStorage.getItem(storageKey);
   } catch {
-    return "all";
+    return null;
   }
 }
 
@@ -85,7 +87,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
   const [roomFilter, setRoomFilter] = useState<RoomFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
-  const [householdFilter, setHouseholdFilter] = useState<string>(() =>
+  const [householdFilter, setHouseholdFilter] = useState<string | null>(() =>
     readHousehold(householdStorageKey),
   );
   const [offlineOverride, setOfflineOverride] = useState<boolean | null>(null);
@@ -101,23 +103,27 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
     setSearchCollapsed(new Set());
   }, [search]);
 
-  useEffect(() => {
-    setOfflineOverride(null);
-  }, [state.hideOfflineDevices, householdFilter]);
-
   const snapshot = state.snapshot;
   const favorites = state.favorites;
 
-  useEffect(() => {
-    if (snapshot === null) return;
-    if (
-      householdFilter !== "all" &&
-      !snapshot.households.some((household) => household.id === householdFilter)
-    ) {
-      setHouseholdFilter("all");
-      writeHousehold(householdStorageKey, "all");
+  const effectiveHouseholdFilter = useMemo(() => {
+    if (householdFilter !== null) {
+      if (
+        householdFilter === "all" ||
+        (snapshot?.households.some(
+          (household) => household.id === householdFilter,
+        ) ??
+          false)
+      ) {
+        return householdFilter;
+      }
     }
-  }, [snapshot, householdFilter, householdStorageKey]);
+    return snapshot === null ? "all" : primaryHouseholdId(snapshot);
+  }, [householdFilter, snapshot]);
+
+  useEffect(() => {
+    setOfflineOverride(null);
+  }, [state.hideOfflineDevices, effectiveHouseholdFilter]);
 
   const executeDevice = async (deviceId: string, actions: SmartHomeAction[]) => {
     const result = await rpc.call("deviceAction", { deviceId, actions });
@@ -199,24 +205,33 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
           : householdNames.get(room.householdId) ?? null;
       map.set(
         room.id,
-        householdFilter === "all" && duplicated && householdName !== null
+        effectiveHouseholdFilter === "all" && duplicated && householdName !== null
           ? `${room.name} · ${householdName}`
           : room.name,
       );
     }
     return map;
-  }, [snapshot, householdFilter]);
+  }, [snapshot, effectiveHouseholdFilter]);
 
   const scopedDevices = useMemo(() => {
     const devices = snapshot?.devices ?? [];
     return devices.filter((device) => {
+      if (state.hideSensors && isSensorDevice(device)) return false;
       if (!state.showOtherDevices && device.category === "other") return false;
-      if (householdFilter !== "all" && device.householdId !== householdFilter) {
+      if (
+        effectiveHouseholdFilter !== "all" &&
+        device.householdId !== effectiveHouseholdFilter
+      ) {
         return false;
       }
       return true;
     });
-  }, [snapshot, state.showOtherDevices, householdFilter]);
+  }, [
+    snapshot,
+    state.showOtherDevices,
+    state.hideSensors,
+    effectiveHouseholdFilter,
+  ]);
 
   const visibleScopedDevices = useMemo(
     () =>
@@ -350,7 +365,10 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
               .map((device) => device.id),
           );
     return groups.filter((group) => {
-      if (householdFilter !== "all" && group.householdId !== householdFilter) {
+      if (
+        effectiveHouseholdFilter !== "all" &&
+        group.householdId !== effectiveHouseholdFilter
+      ) {
         return false;
       }
       if (roomFilter === "favorites" && !favoriteSets.groups.has(group.id)) {
@@ -380,7 +398,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
     term,
     categoryFilter,
     stateFilter,
-    householdFilter,
+    effectiveHouseholdFilter,
     roomFilter,
     favoriteSets,
   ]);
@@ -408,7 +426,8 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
     return rooms
       .filter(
         (room) =>
-          (householdFilter === "all" || room.householdId === householdFilter) &&
+          (effectiveHouseholdFilter === "all" ||
+            room.householdId === effectiveHouseholdFilter) &&
           roomIdsWithDevices.has(room.id),
       )
       .map((room) => ({
@@ -419,7 +438,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
   }, [
     snapshot,
     visibleScopedDevices,
-    householdFilter,
+    effectiveHouseholdFilter,
     roomDisplayNameById,
     term,
     categoryFilter,
@@ -580,14 +599,14 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
                   <Icon name="Building2" className="size-3.5 text-muted-foreground" />
                   <HouseholdChip
                     label="Все дома"
-                    active={householdFilter === "all"}
+                    active={effectiveHouseholdFilter === "all"}
                     onClick={() => changeHousehold("all")}
                   />
                   {(snapshot?.households ?? []).map((household) => (
                     <HouseholdChip
                       key={household.id}
                       label={household.name}
-                      active={householdFilter === household.id}
+                      active={effectiveHouseholdFilter === household.id}
                       onClick={() => changeHousehold(household.id)}
                     />
                   ))}

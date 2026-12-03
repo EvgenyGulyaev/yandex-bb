@@ -20,6 +20,7 @@ export const rpcContract = defineRpcContract({
       pollIntervalSec: z.number(),
       showOtherDevices: z.boolean(),
       hideOfflineDevices: z.boolean(),
+      hideSensors: z.boolean(),
     }),
   },
   getSnapshot: {
@@ -31,6 +32,7 @@ export const rpcContract = defineRpcContract({
       pollIntervalSec: z.number(),
       showOtherDevices: z.boolean(),
       hideOfflineDevices: z.boolean(),
+      hideSensors: z.boolean(),
       error: z.string().nullable(),
     }),
   },
@@ -122,6 +124,11 @@ export function createPlugin(deps: PluginDeps = {}) {
       hideOfflineDevices: {
         type: "boolean",
         label: "Скрывать оффлайн-устройства",
+        default: true,
+      },
+      hideSensors: {
+        type: "boolean",
+        label: "Скрывать датчики",
         default: true,
       },
     });
@@ -327,6 +334,7 @@ export function createPlugin(deps: PluginDeps = {}) {
           pollIntervalSec: current.pollIntervalSec,
           showOtherDevices: current.showOtherDevices,
           hideOfflineDevices: current.hideOfflineDevices,
+          hideSensors: current.hideSensors,
         };
       },
 
@@ -339,6 +347,7 @@ export function createPlugin(deps: PluginDeps = {}) {
           pollIntervalSec: current.pollIntervalSec,
           showOtherDevices: current.showOtherDevices,
           hideOfflineDevices: current.hideOfflineDevices,
+          hideSensors: current.hideSensors,
         };
         if (activeProvider === null) {
           return {
