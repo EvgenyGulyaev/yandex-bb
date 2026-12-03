@@ -20,15 +20,18 @@ import {
 export interface CapabilityControlsProps {
   capabilities: SmartHomeCapability[];
   disabled?: boolean;
+  hideBrightness?: boolean;
   run(actions: SmartHomeAction[]): Promise<boolean>;
 }
 
 export function CapabilityControls({
   capabilities,
   disabled = false,
+  hideBrightness = false,
   run,
 }: CapabilityControlsProps) {
   const brightness = capabilityOf(capabilities, "brightness");
+  const showBrightness = brightness !== undefined && !hideBrightness;
   const temperature = capabilityOf(capabilities, "temperature_k");
   const rgb = capabilityOf(capabilities, "color_rgb");
   const hsv = capabilityOf(capabilities, "color_hsv");
@@ -47,7 +50,7 @@ export function CapabilityControls({
   );
 
   const hasSliders =
-    brightness !== undefined || temperature !== undefined || ranges.length > 0;
+    showBrightness || temperature !== undefined || ranges.length > 0;
   const hasColor = rgb !== undefined || hsv !== undefined;
   const hasScenes = scenes !== undefined && scenes.scenes.length > 0;
 
@@ -63,7 +66,7 @@ export function CapabilityControls({
 
   return (
     <div className="flex flex-col gap-3">
-      {brightness === undefined ? null : (
+      {showBrightness && brightness !== undefined ? (
         <RangeControl
           key="brightness"
           label="Яркость"
@@ -77,7 +80,7 @@ export function CapabilityControls({
             void run([{ kind: "brightness", value }]);
           }}
         />
-      )}
+      ) : null}
       {temperature === undefined ? null : (
         <RangeControl
           key="temperature"

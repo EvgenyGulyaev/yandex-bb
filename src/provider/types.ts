@@ -1,4 +1,5 @@
 import type {
+  ConnectionState,
   ProviderFeatures,
   SmartHomeAction,
   SmartHomeSnapshot,
@@ -7,6 +8,12 @@ import type {
 export interface ActionExecutionResult {
   ok: boolean;
   error?: string;
+}
+
+export interface BatchActionResult {
+  ok: boolean;
+  error?: string;
+  offlineDeviceIds?: string[];
 }
 
 export interface ConnectionTestResult {
@@ -30,6 +37,12 @@ export interface SmartHomeProvider {
     actions: SmartHomeAction[],
     signal?: AbortSignal,
   ): Promise<ActionExecutionResult>;
+  executeBatchDeviceAction(
+    deviceIds: string[],
+    actions: SmartHomeAction[],
+    signal?: AbortSignal,
+  ): Promise<BatchActionResult>;
   runScenario(scenarioId: string, signal?: AbortSignal): Promise<ActionExecutionResult>;
   testConnection(signal?: AbortSignal): Promise<ConnectionTestResult>;
+  getDeviceState?(deviceId: string, signal?: AbortSignal): Promise<ConnectionState>;
 }

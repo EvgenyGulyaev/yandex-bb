@@ -70,32 +70,48 @@ export function ScenarioGrid({
           <div
             key={scenario.id}
             className={cn(
-              "group flex items-center gap-1 rounded-lg border border-border bg-card px-1.5 py-1",
-              scenario.isActive ? "border-primary/40" : "opacity-80",
+              "group flex items-center gap-1 rounded-xl border border-border/70 bg-card px-1.5 py-1 transition-colors hover:border-border",
+              scenario.isActive
+                ? "border-primary/35 bg-primary/[0.06]"
+                : "opacity-80",
             )}
           >
             <Button
               variant="ghost"
               size="sm"
-              className="h-8 min-w-0 flex-1 justify-start gap-2 px-1.5"
+              className="h-9 min-w-0 flex-1 justify-start gap-2 rounded-lg px-1.5"
               disabled={pendingId !== null}
               onClick={() => {
                 void runScenario(scenario);
               }}
             >
-              {pendingId === scenario.id ? (
-                <Icon name="Loader2" className="size-4 animate-spin" />
-              ) : (
-                <Icon
-                  name={scenarioIcon(scenario)}
-                  className="size-4 shrink-0"
-                />
-              )}
+              <span
+                className={cn(
+                  "flex size-7 shrink-0 items-center justify-center rounded-full",
+                  scenario.isActive
+                    ? "bg-primary/15 text-primary"
+                    : "bg-muted/80 text-muted-foreground",
+                )}
+              >
+                {pendingId === scenario.id ? (
+                  <Icon name="Loader2" className="size-3.5 animate-spin" />
+                ) : (
+                  <Icon name={scenarioIcon(scenario)} className="size-3.5" />
+                )}
+              </span>
               <span className="min-w-0 flex-1 truncate text-left text-xs">
                 {scenario.name}
               </span>
             </Button>
-            <StarButton active={isFavorite} onClick={() => onToggleFavorite(scenario.id)} />
+            <StarButton
+              active={isFavorite}
+              onClick={() => onToggleFavorite(scenario.id)}
+              className={cn(
+                isFavorite
+                  ? "opacity-100"
+                  : "opacity-40 group-hover:opacity-100 focus-visible:opacity-100",
+              )}
+            />
           </div>
         );
       })}

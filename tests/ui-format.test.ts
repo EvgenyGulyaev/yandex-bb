@@ -3,10 +3,12 @@ import {
   COLOR_PRESETS,
   capabilityColor,
   capabilityOf,
+  deviceTone,
   formatDeviceSummary,
   hexToRgb,
   hsvToRgb,
   isCapabilitiesActive,
+  isOfflineDevice,
   rgbToHex,
   rgbToHsv,
   sceneLabel,
@@ -64,7 +66,7 @@ describe("formatDeviceSummary", () => {
         ],
         properties: [],
       }),
-    ).toBe("Вкл · 75% · 4000 K");
+    ).toBe("75% · 4000 K");
   });
 
   it("добавляет главное показание датчика", () => {
@@ -73,7 +75,7 @@ describe("formatDeviceSummary", () => {
         capabilities: [{ kind: "on_off", retrievable: true, split: false, on: false }],
         properties: [{ instance: "power", kind: "float", value: 1234, unit: "watt" }],
       }),
-    ).toBe("Выкл · 1234 Вт");
+    ).toBe("Выключено");
   });
 
   it("помечает устройство без переключателя", () => {
@@ -84,7 +86,32 @@ describe("formatDeviceSummary", () => {
         ],
         properties: [],
       }),
-    ).toBe("Без переключателя");
+    ).toBe("Без управления");
+  });
+
+  it("добавляет показание датчика к включённому устройству", () => {
+    expect(
+      formatDeviceSummary({
+        capabilities: [{ kind: "on_off", retrievable: true, split: false, on: true }],
+        properties: [{ instance: "power", kind: "float", value: 42, unit: "watt" }],
+      }),
+    ).toBe("Включено · 42 Вт");
+  });
+});
+
+describe("цвет состояния", () => {
+  it("выбирает тон по категории и активности", () => {
+    expect(deviceTone("light", true)).toBe("amber");
+    expect(deviceTone("socket", true)).toBe("emerald");
+    expect(deviceTone("switch", true)).toBe("emerald");
+    expect(deviceTone("other", true)).toBe("primary");
+    expect(deviceTone("light", false)).toBe("neutral");
+  });
+
+  it("считает устройство оффлайн только при явном статусе", () => {
+    expect(isOfflineDevice({ connectionState: "offline" })).toBe(true);
+    expect(isOfflineDevice({ connectionState: "online" })).toBe(false);
+    expect(isOfflineDevice({ connectionState: "unknown" })).toBe(false);
   });
 });
 

@@ -19,6 +19,7 @@ function mockFetch(options: {
   userInfo?: unknown;
   actions?: unknown;
   status?: number;
+  deviceState?: (deviceId: string, call: RecordedCall) => unknown | Promise<unknown>;
   onCall?: (call: RecordedCall) => void;
 } = {}): { fetchImpl: typeof fetch; calls: RecordedCall[] } {
   const calls: RecordedCall[] = [];
@@ -31,6 +32,17 @@ function mockFetch(options: {
     }
     if (call.url.endsWith("/v1.0/user/info")) {
       return jsonResponse(options.userInfo ?? userInfoPayload);
+    }
+    if (
+      call.init?.method === "GET" &&
+      call.url.includes("/v1.0/devices/")
+    ) {
+      const deviceId = decodeURIComponent(
+        call.url.slice(call.url.indexOf("/v1.0/devices/") + "/v1.0/devices/".length),
+      );
+      const result = await options.deviceState?.(deviceId, call);
+      if (result instanceof Response) return result;
+      return jsonResponse(result ?? { status: "ok", state: "online" });
     }
     return jsonResponse(options.actions ?? { status: "ok", devices: [] });
   }) as unknown as typeof fetch;
@@ -66,14 +78,42 @@ const userInfoPayload = {
 async function load(options: {
   settings?: Record<string, string | number | boolean>;
   fetch?: ReturnType<typeof mockFetch>;
+  probeOnlineStates?: boolean;
 } = {}): Promise<{ host: FakePluginHost; calls: RecordedCall[] }> {
   const mock = options.fetch ?? mockFetch();
   const host = createFakePluginHost({
     pluginId: "alice-smart-home",
     ...(options.settings === undefined ? {} : { settings: options.settings }),
   });
-  await createPlugin({ fetchImpl: mock.fetchImpl })(host.bb);
+  await createPlugin({
+    fetchImpl: mock.fetchImpl,
+    probeOnlineStates: options.probeOnlineStates ?? false,
+  })(host.bb);
   return { host, calls: mock.calls };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitUntil(
+  predicate: () => boolean,
+  timeoutMs = 2_000,
+): Promise<void> {
+  const startedAt = Date.now();
+  while (!predicate()) {
+    if (Date.now() - startedAt > timeoutMs) {
+      throw new Error("Условие не выполнилось за отведённое время");
+    }
+    await sleep(10);
+  }
+}
+
+function deviceGetCalls(calls: RecordedCall[]): RecordedCall[] {
+  return calls.filter(
+    (call) =>
+      call.init?.method === "GET" && call.url.includes("/v1.0/devices/"),
+  );
 }
 
 describe("плагин без токена", () => {
@@ -85,6 +125,7 @@ describe("плагин без токена", () => {
       providerId: "yandex-official",
       pollIntervalSec: 15,
       showOtherDevices: true,
+      hideOfflineDevices: true,
     });
   });
 
@@ -357,12 +398,204 @@ describe("настройки", () => {
   });
 });
 
+function probePayload(ids: string[]): unknown {
+  return {
+    status: "ok",
+    households: [{ id: "hh", name: "Дом" }],
+    rooms: [],
+    groups: [],
+    scenarios: [],
+    devices: ids.map((id) => ({
+      id,
+      name: id,
+      type: "devices.types.light",
+      capabilities: [
+        {
+          type: "devices.capabilities.on_off",
+          retrievable: true,
+          state: { instance: "on", value: false },
+        },
+      ],
+    })),
+  };
+}
+
+describe("пакетные команды", () => {
+  it("batchDeviceAction шлёт один запрос, помечает offline и публикует сигнал", async () => {
+    const mock = mockFetch({
+      actions: {
+        status: "ok",
+        devices: [
+          {
+            id: "dev-1",
+            capabilities: [
+              {
+                type: "devices.capabilities.on_off",
+                state: {
+                  instance: "on",
+                  action_result: {
+                    status: "ERROR",
+                    error_code: "DEVICE_UNREACHABLE",
+                  },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const { host, calls } = await load({ settings: { oauthToken: TOKEN }, fetch: mock });
+    await host.harness.behavior.callRpc("getSnapshot", {});
+
+    const result = (await host.harness.behavior.callRpc("batchDeviceAction", {
+      deviceIds: ["dev-1"],
+      actions: [{ kind: "on_off", on: true }],
+    })) as { ok: boolean; error?: string };
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("DEVICE_UNREACHABLE");
+    const posts = calls.filter((call) => call.url.endsWith("/v1.0/devices/actions"));
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0]?.init?.body))).toEqual({
+      devices: [
+        {
+          id: "dev-1",
+          actions: [
+            {
+              type: "devices.capabilities.on_off",
+              state: { instance: "on", value: true },
+            },
+          ],
+        },
+      ],
+    });
+    expect(host.harness.inspection.realtimeSignals.at(-1)).toEqual({
+      channel: "state-changed",
+      payload: { reason: "batch-action" },
+    });
+
+    const next = (await host.harness.behavior.callRpc("getSnapshot", {
+      force: true,
+    })) as { snapshot: SmartHomeSnapshot };
+    expect(next.snapshot.devices[0]?.connectionState).toBe("offline");
+    expect(
+      calls.filter((call) => call.url.endsWith("/user/info")),
+    ).toHaveLength(2);
+  });
+});
+
+describe("оффлайн-устройства и фоновый пробинг", () => {
+  it("getStatus и getSnapshot отдают hideOfflineDevices", async () => {
+    const { host } = await load({
+      settings: { oauthToken: TOKEN, hideOfflineDevices: false },
+    });
+    const status = (await host.harness.behavior.callRpc("getStatus")) as {
+      hideOfflineDevices: boolean;
+    };
+    expect(status.hideOfflineDevices).toBe(false);
+    const snapshot = (await host.harness.behavior.callRpc("getSnapshot", {})) as {
+      hideOfflineDevices: boolean;
+    };
+    expect(snapshot.hideOfflineDevices).toBe(false);
+  });
+
+  it("пробинг обновляет connectionState, кэширует и публикует online-probe", async () => {
+    const mock = mockFetch({
+      userInfo: probePayload(["dev-1", "dev-2"]),
+      deviceState: (deviceId) => ({
+        status: "ok",
+        state: deviceId === "dev-1" ? "online" : "offline",
+      }),
+    });
+    const { host, calls } = await load({
+      settings: { oauthToken: TOKEN },
+      fetch: mock,
+      probeOnlineStates: true,
+    });
+
+    const first = (await host.harness.behavior.callRpc("getSnapshot", {
+      force: true,
+    })) as { snapshot: SmartHomeSnapshot };
+    expect(first.snapshot.devices.map((device) => device.connectionState)).toEqual([
+      "unknown",
+      "unknown",
+    ]);
+
+    await waitUntil(() => deviceGetCalls(calls).length >= 2);
+    await sleep(60);
+
+    const second = (await host.harness.behavior.callRpc("getSnapshot", {
+      force: true,
+    })) as { snapshot: SmartHomeSnapshot };
+    const states = new Map(
+      second.snapshot.devices.map((device) => [device.id, device.connectionState]),
+    );
+    expect(states.get("dev-1")).toBe("online");
+    expect(states.get("dev-2")).toBe("offline");
+    expect(deviceGetCalls(calls)).toHaveLength(2);
+
+    const reasons = host.harness.inspection.realtimeSignals.map(
+      (signal) => (signal.payload as { reason: string }).reason,
+    );
+    expect(reasons).toContain("online-probe");
+
+    await sleep(150);
+    expect(deviceGetCalls(calls)).toHaveLength(2);
+  });
+
+  it("останавливает пробинг на 429", async () => {
+    const mock = mockFetch({
+      userInfo: probePayload(["dev-1", "dev-2", "dev-3", "dev-4", "dev-5"]),
+      deviceState: () => new Response("{}", { status: 429 }),
+    });
+    const { host, calls } = await load({
+      settings: { oauthToken: TOKEN },
+      fetch: mock,
+      probeOnlineStates: true,
+    });
+
+    await host.harness.behavior.callRpc("getSnapshot", { force: true });
+    await waitUntil(() => deviceGetCalls(calls).length >= 3);
+    await sleep(150);
+
+    expect(deviceGetCalls(calls)).toHaveLength(3);
+    const reasons = host.harness.inspection.realtimeSignals.map(
+      (signal) => (signal.payload as { reason: string }).reason,
+    );
+    expect(reasons).not.toContain("online-probe");
+  });
+
+  it("абортит пробинг при dispose", async () => {
+    const mock = mockFetch({
+      userInfo: probePayload(["dev-1", "dev-2"]),
+      deviceState: () =>
+        new Promise((resolve) => {
+          setTimeout(() => resolve({ status: "ok", state: "online" }), 80);
+        }),
+    });
+    const { host, calls } = await load({
+      settings: { oauthToken: TOKEN },
+      fetch: mock,
+      probeOnlineStates: true,
+    });
+
+    await host.harness.behavior.callRpc("getSnapshot", { force: true });
+    await waitUntil(() => deviceGetCalls(calls).length >= 2);
+    await host.harness.lifecycle.dispose();
+    await sleep(200);
+
+    const reasons = host.harness.inspection.realtimeSignals.map(
+      (signal) => (signal.payload as { reason: string }).reason,
+    );
+    expect(reasons).not.toContain("online-probe");
+  });
+});
+
 describe("жизненный цикл и контракт", () => {
   it("onDispose очищает состояние без ошибок", async () => {
     const { host } = await load({ settings: { oauthToken: TOKEN } });
     await expect(host.harness.lifecycle.dispose()).resolves.toBeUndefined();
   });
-
   it("uses only the public SDK", () => {
     const scan = experimental_scanPublicSdkOnly(process.cwd(), {
       allow: [

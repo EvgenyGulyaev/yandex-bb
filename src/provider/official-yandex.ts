@@ -1,4 +1,5 @@
 import type {
+  ConnectionState,
   DeviceCategory,
   Household,
   ProviderFeatures,
@@ -13,12 +14,22 @@ import type {
 } from "../shared/schema";
 import type {
   ActionExecutionResult,
+  BatchActionResult,
   ConnectionTestResult,
   SmartHomeProvider,
 } from "./types";
 
 const DEFAULT_BASE_URL = "https://api.iot.yandex.net";
 const DEFAULT_TIMEOUT_MS = 10_000;
+
+export class RateLimitError extends Error {
+  readonly isRateLimit = true;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "RateLimitError";
+  }
+}
 
 const FEATURES: ProviderFeatures = {
   realtimePush: false,
@@ -50,6 +61,12 @@ function asNumber(value: unknown): number | null {
 
 function asBoolean(value: unknown): boolean | null {
   return typeof value === "boolean" ? value : null;
+}
+
+function connectionStateOf(value: unknown): ConnectionState {
+  const state = asString(value)?.trim().toLowerCase();
+  if (state === "online" || state === "offline") return state;
+  return "unknown";
 }
 
 function categoryOfType(type: string | null): DeviceCategory {
@@ -126,6 +143,42 @@ export class OfficialYandexProvider implements SmartHomeProvider {
     return inspectActionResult(payload, (message) => this.sanitize(message));
   }
 
+  async executeBatchDeviceAction(
+    deviceIds: string[],
+    actions: SmartHomeAction[],
+    signal?: AbortSignal,
+  ): Promise<BatchActionResult> {
+    const serialized = actions.map(serializeAction);
+    const payload = await this.requestJson(
+      "/v1.0/devices/actions",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          devices: deviceIds.map((id) => ({ id, actions: serialized })),
+        }),
+      },
+      signal,
+    );
+    return inspectBatchActionResult(payload, (message) => this.sanitize(message));
+  }
+
+  async getDeviceState(
+    deviceId: string,
+    signal?: AbortSignal,
+  ): Promise<ConnectionState> {
+    const payload = await this.requestJson(
+      `/v1.0/devices/${encodeURIComponent(deviceId)}`,
+      { method: "GET" },
+      signal,
+    );
+    const record = asRecord(payload);
+    if (record === null) {
+      throw new Error("Сервис Умного дома Яндекса вернул некорректный ответ.");
+    }
+    const state = record.state ?? asRecord(record.payload)?.state;
+    return connectionStateOf(state);
+  }
+
   async runScenario(
     scenarioId: string,
     signal?: AbortSignal,
@@ -189,7 +242,12 @@ export class OfficialYandexProvider implements SmartHomeProvider {
         throw new Error(NETWORK_MESSAGE);
       }
 
-      if (!response.ok) throw new Error(describeHttpStatus(response.status));
+      if (!response.ok) {
+        if (response.status === 429) {
+          throw new RateLimitError(describeHttpStatus(429));
+        }
+        throw new Error(describeHttpStatus(response.status));
+      }
 
       try {
         return (await response.json()) as unknown;
@@ -337,6 +395,85 @@ function inspectActionResult(
   return { ok: true };
 }
 
+const OFFLINE_ERROR_CODES = new Set(["DEVICE_UNREACHABLE", "OFFLINE"]);
+
+function inspectBatchActionResult(
+  payload: unknown,
+  sanitize: (message: string) => string = (message) => message,
+): BatchActionResult {
+  const record = asRecord(payload);
+  if (record === null) {
+    return {
+      ok: false,
+      error: "Сервис Умного дома Яндекса вернул некорректный ответ.",
+    };
+  }
+
+  const topStatus = (asString(record.status) ?? asString(record.state) ?? "ok").toLowerCase();
+  if (topStatus !== "ok" && topStatus !== "success") {
+    const code = asString(record.error_code);
+    const detail = asString(record.error_message);
+    return {
+      ok: false,
+      error: boundedMessage(
+        sanitize(
+          detail ?? code ?? "API Умного дома Яндекса отклонил команду.",
+        ),
+      ),
+      offlineDeviceIds: [],
+    };
+  }
+
+  const offlineDeviceIds = new Set<string>();
+  let firstError: string | null = null;
+
+  for (const entry of asArray(record.devices)) {
+    const device = asRecord(entry);
+    if (device === null) continue;
+    const deviceId = asString(device.id);
+    const recordError = (code: string | null, detail: string | null): void => {
+      if (firstError !== null) return;
+      firstError = boundedMessage(
+        sanitize(
+          detail === null
+            ? code === null
+              ? "Устройство не выполнило команду."
+              : `Устройство не выполнило команду: ${code}`
+            : `Устройство не выполнило команду: ${detail}`,
+        ),
+      );
+    };
+
+    const deviceErrorCode = asString(device.error_code);
+    if (deviceErrorCode !== null) {
+      if (OFFLINE_ERROR_CODES.has(deviceErrorCode) && deviceId !== null) {
+        offlineDeviceIds.add(deviceId);
+      }
+      recordError(deviceErrorCode, asString(device.error_message));
+    }
+
+    for (const capability of asArray(device.capabilities)) {
+      const capabilityRecord = asRecord(capability);
+      if (capabilityRecord === null) continue;
+      const state = asRecord(capabilityRecord.state);
+      const result = asRecord(state?.action_result);
+      if (result === null) continue;
+      const actionStatus = (asString(result.status) ?? "").toUpperCase();
+      if (actionStatus !== "ERROR") continue;
+      const code = asString(result.error_code);
+      if (code !== null && OFFLINE_ERROR_CODES.has(code) && deviceId !== null) {
+        offlineDeviceIds.add(deviceId);
+      }
+      recordError(code, asString(result.error_message));
+    }
+  }
+
+  if (firstError !== null) {
+    return { ok: false, error: firstError, offlineDeviceIds: [...offlineDeviceIds] };
+  }
+  return { ok: true, offlineDeviceIds: [...offlineDeviceIds] };
+}
+
 export function normalizeUserInfo(
   payload: unknown,
   sanitize: (message: string) => string = (message) => message,
@@ -449,6 +586,7 @@ export function normalizeUserInfo(
       capabilities: normalizeCapabilities(capabilities),
       properties: normalizeProperties(properties),
       lastUpdated: lastUpdatedOf(capabilities, properties),
+      connectionState: connectionStateOf(device.state),
     });
   }
 

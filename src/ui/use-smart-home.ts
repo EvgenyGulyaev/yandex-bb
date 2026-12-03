@@ -12,6 +12,7 @@ export interface SmartHomeViewState {
   favorites: Favorites;
   pollIntervalSec: number;
   showOtherDevices: boolean;
+  hideOfflineDevices: boolean;
   error: string | null;
 }
 
@@ -27,6 +28,7 @@ const INITIAL_STATE: SmartHomeViewState = {
   favorites: EMPTY_FAVORITES,
   pollIntervalSec: 15,
   showOtherDevices: true,
+  hideOfflineDevices: true,
   error: null,
 };
 
@@ -57,6 +59,7 @@ export function useSmartHome() {
           favorites: result.favorites,
           pollIntervalSec: result.pollIntervalSec,
           showOtherDevices: result.showOtherDevices,
+          hideOfflineDevices: result.hideOfflineDevices,
           error: result.error,
         });
       } catch (cause) {

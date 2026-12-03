@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
-import { useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { experimental_usePluginId, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type {
   DeviceCategory,
@@ -13,13 +13,15 @@ import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import {
+  capabilityOf,
   groupCapabilities,
   isCapabilitiesActive,
+  isOfflineDevice,
 } from "./format";
 import { CollapsibleSection, useCollapsedSections } from "./CollapsibleSection";
 import { OAuthGuide } from "./OAuthSetupCard";
 import { ScenarioGrid } from "./ScenarioGrid";
-import { DeviceCard } from "./DeviceCard";
+import { DeviceCard, PowerToggle } from "./DeviceCard";
 import { GroupCard } from "./GroupCard";
 import { useSmartHome } from "./use-smart-home";
 
@@ -43,30 +45,79 @@ const STATE_FILTERS: Array<{ id: StateFilter; label: string }> = [
 const SCENARIOS_SECTION = "scenarios";
 const GROUPS_SECTION = "groups";
 const DEVICES_SECTION = "devices";
+const READONLY_SECTION = "readonly";
 
 function roomSectionKey(roomId: string | null): string {
   return `room:${roomId ?? "none"}`;
 }
 
+function isReadonlyDevice(device: SmartHomeDevice): boolean {
+  return (
+    device.capabilities.length === 0 &&
+    !device.properties.some((property) => property.value !== null)
+  );
+}
+
+function readHousehold(storageKey: string): string {
+  if (typeof window === "undefined") return "all";
+  try {
+    return window.localStorage.getItem(storageKey) ?? "all";
+  } catch {
+    return "all";
+  }
+}
+
+function writeHousehold(storageKey: string, value: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(storageKey, value);
+  } catch {
+    // Best-effort persistence.
+  }
+}
+
 export function SmartHomePage(_props: PluginNavPanelProps) {
   const navigate = useBbNavigate();
+  const pluginId = experimental_usePluginId();
+  const householdStorageKey = `${pluginId}:household`;
   const { rpc, state, loading, retry, refreshSilent, toggleFavorite } = useSmartHome();
   const { isCollapsed, toggle, setCollapsedKeys } = useCollapsedSections();
   const [roomFilter, setRoomFilter] = useState<RoomFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
-  const [householdFilter, setHouseholdFilter] = useState<string>("all");
+  const [householdFilter, setHouseholdFilter] = useState<string>(() =>
+    readHousehold(householdStorageKey),
+  );
+  const [offlineOverride, setOfflineOverride] = useState<boolean | null>(null);
+  const [readonlyExpanded, setReadonlyExpanded] = useState(false);
+  const [pendingRoomId, setPendingRoomId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [searchCollapsed, setSearchCollapsed] = useState<Set<string>>(() => new Set());
 
   const searching = search.trim() !== "";
+  const showOffline = offlineOverride ?? !state.hideOfflineDevices;
 
   useEffect(() => {
     setSearchCollapsed(new Set());
   }, [search]);
 
+  useEffect(() => {
+    setOfflineOverride(null);
+  }, [state.hideOfflineDevices, householdFilter]);
+
   const snapshot = state.snapshot;
   const favorites = state.favorites;
+
+  useEffect(() => {
+    if (snapshot === null) return;
+    if (
+      householdFilter !== "all" &&
+      !snapshot.households.some((household) => household.id === householdFilter)
+    ) {
+      setHouseholdFilter("all");
+      writeHousehold(householdStorageKey, "all");
+    }
+  }, [snapshot, householdFilter, householdStorageKey]);
 
   const executeDevice = async (deviceId: string, actions: SmartHomeAction[]) => {
     const result = await rpc.call("deviceAction", { deviceId, actions });
@@ -78,6 +129,34 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
     const result = await rpc.call("groupAction", { groupId, actions });
     if (result.ok) void refreshSilent();
     return result;
+  };
+
+  const executeBatch = async (deviceIds: string[], actions: SmartHomeAction[]) => {
+    const result = await rpc.call("batchDeviceAction", { deviceIds, actions });
+    if (result.ok) void refreshSilent();
+    return result;
+  };
+
+  const toggleRoom = async (
+    roomId: string,
+    roomName: string,
+    deviceIds: string[],
+    turnOn: boolean,
+  ): Promise<void> => {
+    if (pendingRoomId !== null) return;
+    setPendingRoomId(roomId);
+    try {
+      const result = await executeBatch(deviceIds, [{ kind: "on_off", on: turnOn }]);
+      if (!result.ok) {
+        toast.error(result.error ?? `Не удалось переключить «${roomName}».`);
+      }
+    } catch (cause) {
+      toast.error(
+        cause instanceof Error ? cause.message : "Не удалось выполнить команду.",
+      );
+    } finally {
+      setPendingRoomId(null);
+    }
   };
 
   const runScenario = async (scenarioId: string) => {
@@ -101,50 +180,143 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
     [favorites],
   );
 
-  const roomNameById = useMemo(() => {
+  const roomDisplayNameById = useMemo(() => {
+    const rooms = snapshot?.rooms ?? [];
+    const households = snapshot?.households ?? [];
+    const householdNames = new Map(
+      households.map((household) => [household.id, household.name]),
+    );
+    const nameCounts = new Map<string, number>();
+    for (const room of rooms) {
+      nameCounts.set(room.name, (nameCounts.get(room.name) ?? 0) + 1);
+    }
     const map = new Map<string, string>();
-    for (const room of snapshot?.rooms ?? []) map.set(room.id, room.name);
+    for (const room of rooms) {
+      const duplicated = (nameCounts.get(room.name) ?? 0) > 1;
+      const householdName =
+        room.householdId === null
+          ? null
+          : householdNames.get(room.householdId) ?? null;
+      map.set(
+        room.id,
+        householdFilter === "all" && duplicated && householdName !== null
+          ? `${room.name} · ${householdName}`
+          : room.name,
+      );
+    }
     return map;
-  }, [snapshot]);
+  }, [snapshot, householdFilter]);
 
-  const baseDevices = useMemo(() => {
+  const scopedDevices = useMemo(() => {
     const devices = snapshot?.devices ?? [];
-    const term = search.trim().toLowerCase();
     return devices.filter((device) => {
       if (!state.showOtherDevices && device.category === "other") return false;
-      if (householdFilter !== "all" && device.householdId !== householdFilter) return false;
-      if (term !== "" && !device.name.toLowerCase().includes(term)) return false;
-      if (!matchesCategory(device, categoryFilter)) return false;
-      if (roomFilter === "favorites") return favoriteSets.devices.has(device.id);
-      if (roomFilter === "no-room") return device.roomId === null;
-      if (roomFilter !== "all") return device.roomId === roomFilter;
+      if (householdFilter !== "all" && device.householdId !== householdFilter) {
+        return false;
+      }
       return true;
     });
-  }, [
-    snapshot,
-    search,
-    categoryFilter,
-    roomFilter,
-    householdFilter,
-    favoriteSets,
-    state.showOtherDevices,
-  ]);
+  }, [snapshot, state.showOtherDevices, householdFilter]);
+
+  const visibleScopedDevices = useMemo(
+    () =>
+      scopedDevices.filter(
+        (device) => showOffline || !isOfflineDevice(device),
+      ),
+    [scopedDevices, showOffline],
+  );
+
+  const term = search.trim().toLowerCase();
+  const matchesSearch = (name: string): boolean =>
+    term === "" || name.toLowerCase().includes(term);
+
+  const matchesRoom = (device: SmartHomeDevice): boolean => {
+    if (roomFilter === "favorites") return favoriteSets.devices.has(device.id);
+    if (roomFilter === "no-room") return device.roomId === null;
+    if (roomFilter !== "all") return device.roomId === roomFilter;
+    return true;
+  };
+
+  const stateCountDevices = useMemo(
+    () =>
+      visibleScopedDevices.filter(
+        (device) =>
+          !isReadonlyDevice(device) &&
+          matchesSearch(device.name) &&
+          matchesCategory(device, categoryFilter) &&
+          matchesRoom(device),
+      ),
+    [
+      visibleScopedDevices,
+      term,
+      categoryFilter,
+      roomFilter,
+      favoriteSets,
+    ],
+  );
 
   const deviceStateCounts = useMemo(() => {
     let active = 0;
-    for (const device of baseDevices) {
+    for (const device of stateCountDevices) {
       if (isCapabilitiesActive(device.capabilities)) active += 1;
     }
-    return { active, inactive: baseDevices.length - active };
-  }, [baseDevices]);
+    return { active, inactive: stateCountDevices.length - active };
+  }, [stateCountDevices]);
 
   const filteredDevices = useMemo(
     () =>
-      baseDevices.filter((device) =>
+      stateCountDevices.filter((device) =>
         matchesStateFilter(device.capabilities, stateFilter),
       ),
-    [baseDevices, stateFilter],
+    [stateCountDevices, stateFilter],
   );
+
+  const readonlyDevices = useMemo(
+    () =>
+      visibleScopedDevices.filter(
+        (device) =>
+          isReadonlyDevice(device) &&
+          matchesSearch(device.name) &&
+          matchesCategory(device, categoryFilter) &&
+          matchesStateFilter(device.capabilities, stateFilter) &&
+          matchesRoom(device),
+      ),
+    [
+      visibleScopedDevices,
+      term,
+      categoryFilter,
+      stateFilter,
+      roomFilter,
+      favoriteSets,
+    ],
+  );
+
+  const roomActiveCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const device of visibleScopedDevices) {
+      if (device.roomId === null) continue;
+      if (!isCapabilitiesActive(device.capabilities)) continue;
+      counts.set(device.roomId, (counts.get(device.roomId) ?? 0) + 1);
+    }
+    return counts;
+  }, [visibleScopedDevices]);
+
+  const roomMasterInfo = useMemo(() => {
+    const map = new Map<string, { deviceIds: string[]; activeCount: number }>();
+    for (const device of scopedDevices) {
+      if (device.roomId === null || isOfflineDevice(device)) continue;
+      const entry = map.get(device.roomId) ?? { deviceIds: [], activeCount: 0 };
+      if (
+        !isReadonlyDevice(device) &&
+        capabilityOf(device.capabilities, "on_off") !== undefined
+      ) {
+        entry.deviceIds.push(device.id);
+      }
+      if (isCapabilitiesActive(device.capabilities)) entry.activeCount += 1;
+      map.set(device.roomId, entry);
+    }
+    return map;
+  }, [scopedDevices]);
 
   const groupedByRoom = useMemo(() => {
     const groups = new Map<string, SmartHomeDevice[]>();
@@ -157,16 +329,18 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
     return [...groups.entries()]
       .map(([roomId, devices]) => ({
         roomId: roomId === "" ? null : roomId,
-        name: roomId === "" ? "Без комнаты" : roomNameById.get(roomId) ?? "Без комнаты",
+        name:
+          roomId === ""
+            ? "Без комнаты"
+            : roomDisplayNameById.get(roomId) ?? "Без комнаты",
         devices,
       }))
       .sort((left, right) => left.name.localeCompare(right.name, "ru"));
-  }, [filteredDevices, roomNameById]);
+  }, [filteredDevices, roomDisplayNameById]);
 
   const filteredGroups = useMemo(() => {
     const groups = snapshot?.groups ?? [];
     if (groups.length === 0) return [];
-    const term = search.trim().toLowerCase();
     const roomDeviceIds =
       roomFilter === "all" || roomFilter === "favorites" || roomFilter === "no-room"
         ? null
@@ -188,7 +362,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
       ) {
         return false;
       }
-      if (term !== "" && !group.name.toLowerCase().includes(term)) return false;
+      if (!matchesSearch(group.name)) return false;
       if (
         !matchesStateFilter(
           groupCapabilities(group, snapshot?.devices ?? []),
@@ -203,7 +377,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
     });
   }, [
     snapshot,
-    search,
+    term,
     categoryFilter,
     stateFilter,
     householdFilter,
@@ -213,27 +387,47 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
 
   const filteredScenarios = useMemo(() => {
     const scenarios = snapshot?.scenarios ?? [];
-    const term = search.trim().toLowerCase();
     return scenarios.filter((scenario) => {
       if (roomFilter === "favorites" && !favoriteSets.scenarios.has(scenario.id)) {
         return false;
       }
-      if (term !== "" && !scenario.name.toLowerCase().includes(term)) return false;
+      if (!matchesSearch(scenario.name)) return false;
       return true;
     });
-  }, [snapshot, search, roomFilter, favoriteSets]);
+  }, [snapshot, term, roomFilter, favoriteSets]);
 
-  const roomActiveCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const device of snapshot?.devices ?? []) {
-      if (!state.showOtherDevices && device.category === "other") continue;
-      if (householdFilter !== "all" && device.householdId !== householdFilter) continue;
-      if (device.roomId === null) continue;
-      if (!isCapabilitiesActive(device.capabilities)) continue;
-      counts.set(device.roomId, (counts.get(device.roomId) ?? 0) + 1);
+  const visibleRooms = useMemo(() => {
+    const rooms = snapshot?.rooms ?? [];
+    const roomIdsWithDevices = new Set<string>();
+    for (const device of visibleScopedDevices) {
+      if (device.roomId === null || isReadonlyDevice(device)) continue;
+      if (!matchesSearch(device.name)) continue;
+      if (!matchesCategory(device, categoryFilter)) continue;
+      roomIdsWithDevices.add(device.roomId);
     }
-    return counts;
-  }, [snapshot, householdFilter, state.showOtherDevices]);
+    return rooms
+      .filter(
+        (room) =>
+          (householdFilter === "all" || room.householdId === householdFilter) &&
+          roomIdsWithDevices.has(room.id),
+      )
+      .map((room) => ({
+        id: room.id,
+        name: roomDisplayNameById.get(room.id) ?? room.name,
+      }))
+      .sort((left, right) => left.name.localeCompare(right.name, "ru"));
+  }, [
+    snapshot,
+    visibleScopedDevices,
+    householdFilter,
+    roomDisplayNameById,
+    term,
+    categoryFilter,
+  ]);
+
+  const hasNoRoom = visibleScopedDevices.some(
+    (device) => !isReadonlyDevice(device) && device.roomId === null,
+  );
 
   const visibleSectionKeys = useMemo(() => {
     const keys: string[] = [];
@@ -246,13 +440,29 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
         keys.push(DEVICES_SECTION);
       }
     }
+    if (readonlyDevices.length > 0) keys.push(READONLY_SECTION);
     return keys;
-  }, [filteredScenarios, filteredGroups, filteredDevices, groupedByRoom, roomFilter]);
+  }, [
+    filteredScenarios,
+    filteredGroups,
+    filteredDevices,
+    groupedByRoom,
+    roomFilter,
+    readonlyDevices,
+  ]);
 
-  const sectionCollapsed = (key: string): boolean =>
-    searching ? searchCollapsed.has(key) : isCollapsed(key);
+  const sectionCollapsed = (key: string): boolean => {
+    if (key === READONLY_SECTION) {
+      return searching ? false : !readonlyExpanded;
+    }
+    return searching ? searchCollapsed.has(key) : isCollapsed(key);
+  };
 
   const toggleSection = (key: string): void => {
+    if (key === READONLY_SECTION) {
+      setReadonlyExpanded((previous) => !previous);
+      return;
+    }
     if (searching) {
       setSearchCollapsed((previous) => {
         const next = new Set(previous);
@@ -273,30 +483,21 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
     if (allSectionsCollapsed) {
       if (searching) setSearchCollapsed(new Set());
       else setCollapsedKeys(visibleSectionKeys, false);
+      setReadonlyExpanded(true);
       return;
     }
     if (searching) setSearchCollapsed(new Set(visibleSectionKeys));
     else setCollapsedKeys(visibleSectionKeys, true);
+    setReadonlyExpanded(false);
   };
 
   const showOAuthOnly = !loading && !state.configured;
   const rooms = snapshot?.rooms ?? [];
-  const visibleRooms = useMemo(
-    () =>
-      householdFilter === "all"
-        ? rooms
-        : rooms.filter((room) => room.householdId === householdFilter),
-    [rooms, householdFilter],
-  );
-  const hasNoRoom = (snapshot?.devices ?? []).some(
-    (device) =>
-      device.roomId === null &&
-      (householdFilter === "all" || device.householdId === householdFilter),
-  );
   const multiHousehold = (snapshot?.households.length ?? 0) > 1;
 
   const changeHousehold = (next: string): void => {
     setHouseholdFilter(next);
+    writeHousehold(householdStorageKey, next);
     if (
       next !== "all" &&
       roomFilter !== "all" &&
@@ -314,13 +515,35 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
   const activeGroupCount = filteredGroups.filter((group) =>
     isCapabilitiesActive(groupCapabilities(group, snapshot?.devices ?? [])),
   ).length;
-  const activeScenarioCount = filteredScenarios.filter((scenario) => scenario.isActive).length;
+  const activeScenarioCount = filteredScenarios.filter(
+    (scenario) => scenario.isActive,
+  ).length;
+
+  const offlineCount = scopedDevices.filter(isOfflineDevice).length;
+  const lightOnCount = scopedDevices.filter(
+    (device) =>
+      device.category === "light" &&
+      !isOfflineDevice(device) &&
+      isCapabilitiesActive(device.capabilities),
+  ).length;
+  const socketOnCount = scopedDevices.filter(
+    (device) =>
+      (device.category === "socket" || device.category === "switch") &&
+      !isOfflineDevice(device) &&
+      isCapabilitiesActive(device.capabilities),
+  ).length;
+  const lightChipActive = categoryFilter === "light" && stateFilter === "active";
+  const socketChipActive =
+    categoryFilter === "socket" && stateFilter === "active";
 
   const favoritesEmpty =
     roomFilter === "favorites" &&
     filteredDevices.length === 0 &&
     filteredGroups.length === 0 &&
-    filteredScenarios.length === 0;
+    filteredScenarios.length === 0 &&
+    readonlyDevices.length === 0;
+
+  const hasVisibleDevices = filteredDevices.length + readonlyDevices.length > 0;
 
   if (loading) {
     return (
@@ -341,7 +564,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
             {state.error === null ? null : (
               <div
                 role="alert"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
               >
                 <span className="min-w-0 flex-1">{state.error}</span>
                 <Button size="sm" variant="outline" onClick={() => void retry()}>
@@ -351,15 +574,93 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
               </div>
             )}
 
-            {multiHousehold ? (
-              <HouseholdSelector
-                households={snapshot?.households ?? []}
-                value={householdFilter}
-                onChange={changeHousehold}
-              />
-            ) : null}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {multiHousehold ? (
+                <>
+                  <Icon name="Building2" className="size-3.5 text-muted-foreground" />
+                  <HouseholdChip
+                    label="Все дома"
+                    active={householdFilter === "all"}
+                    onClick={() => changeHousehold("all")}
+                  />
+                  {(snapshot?.households ?? []).map((household) => (
+                    <HouseholdChip
+                      key={household.id}
+                      label={household.name}
+                      active={householdFilter === household.id}
+                      onClick={() => changeHousehold(household.id)}
+                    />
+                  ))}
+                  <span aria-hidden className="hidden h-4 w-px bg-border sm:block" />
+                </>
+              ) : null}
+              {lightOnCount > 0 ? (
+                <button
+                  type="button"
+                  aria-pressed={lightChipActive}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-colors",
+                    lightChipActive
+                      ? "border-amber-500/60 bg-amber-500/20 text-amber-700 dark:text-amber-200"
+                      : "border-amber-500/35 bg-amber-500/[0.07] text-amber-700 hover:bg-amber-500/15 dark:text-amber-200",
+                  )}
+                  onClick={() => {
+                    if (lightChipActive) {
+                      setCategoryFilter("all");
+                      setStateFilter("all");
+                    } else {
+                      setCategoryFilter("light");
+                      setStateFilter("active");
+                    }
+                  }}
+                >
+                  <Icon name="Lightbulb" className="size-3.5" />
+                  Свет: {lightOnCount} вкл
+                </button>
+              ) : null}
+              {socketOnCount > 0 ? (
+                <button
+                  type="button"
+                  aria-pressed={socketChipActive}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-colors",
+                    socketChipActive
+                      ? "border-emerald-500/60 bg-emerald-500/20 text-emerald-700 dark:text-emerald-200"
+                      : "border-emerald-500/35 bg-emerald-500/[0.06] text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-200",
+                  )}
+                  onClick={() => {
+                    if (socketChipActive) {
+                      setCategoryFilter("all");
+                      setStateFilter("all");
+                    } else {
+                      setCategoryFilter("socket");
+                      setStateFilter("active");
+                    }
+                  }}
+                >
+                  <Icon name="Plug" className="size-3.5" />
+                  Розетки: {socketOnCount} вкл
+                </button>
+              ) : null}
+              {offlineCount > 0 ? (
+                <button
+                  type="button"
+                  aria-pressed={showOffline}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-colors",
+                    showOffline
+                      ? "border-border bg-state-hover text-foreground"
+                      : "border-dashed border-border text-muted-foreground hover:text-foreground",
+                  )}
+                  onClick={() => setOfflineOverride(!showOffline)}
+                >
+                  <Icon name="WifiOff" className="size-3.5" />
+                  Оффлайн: {offlineCount} ({showOffline ? "показаны" : "скрыты"})
+                </button>
+              ) : null}
+            </div>
 
-            <div className="flex flex-col gap-2 rounded-lg border border-border bg-card/40 p-2">
+            <div className="flex flex-col gap-2 rounded-2xl border border-border/70 bg-card/40 p-2">
               <RoomTabs
                 rooms={visibleRooms}
                 activeCounts={roomActiveCounts}
@@ -489,7 +790,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
 
             {favoritesEmpty ? (
               <FavoritesEmptyState />
-            ) : filteredDevices.length === 0 ? (
+            ) : !hasVisibleDevices ? (
               roomFilter === "favorites" ? null : (
                 <EmptyState
                   hasDevices={(snapshot?.devices.length ?? 0) > 0}
@@ -501,47 +802,97 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
                   }}
                 />
               )
-            ) : roomFilter === "all" ? (
-              <div className="flex flex-col gap-3">
-                {groupedByRoom.map((group) => (
+            ) : (
+              <>
+                {filteredDevices.length === 0 ? null : roomFilter === "all" ? (
+                  <div className="flex flex-col gap-3">
+                    {groupedByRoom.map((group) => {
+                      const master =
+                        group.roomId === null
+                          ? undefined
+                          : roomMasterInfo.get(group.roomId);
+                      const trailing =
+                        master !== undefined && master.deviceIds.length > 0 ? (
+                          <PowerToggle
+                            label={
+                              master.activeCount > 0
+                                ? `Выключить всё в «${group.name}»`
+                                : `Включить всё в «${group.name}»`
+                            }
+                            on={master.activeCount > 0}
+                            pending={pendingRoomId === group.roomId}
+                            tone="primary"
+                            onToggle={() => {
+                              if (group.roomId === null) return;
+                              void toggleRoom(
+                                group.roomId,
+                                group.name,
+                                master.deviceIds,
+                                master.activeCount === 0,
+                              );
+                            }}
+                          />
+                        ) : undefined;
+                      return (
+                        <CollapsibleSection
+                          key={group.roomId ?? "none"}
+                          sectionKey={roomSectionKey(group.roomId)}
+                          title={group.name}
+                          count={group.devices.length}
+                          activeCount={
+                            group.devices.filter((device) =>
+                              isCapabilitiesActive(device.capabilities),
+                            ).length
+                          }
+                          collapsed={sectionCollapsed(roomSectionKey(group.roomId))}
+                          onToggle={() => toggleSection(roomSectionKey(group.roomId))}
+                          trailing={trailing}
+                        >
+                          <DeviceGrid
+                            devices={group.devices}
+                            favoriteDevices={favoriteSets.devices}
+                            onToggleFavorite={(id) => favorite("device", id)}
+                            execute={executeDevice}
+                          />
+                        </CollapsibleSection>
+                      );
+                    })}
+                  </div>
+                ) : (
                   <CollapsibleSection
-                    key={group.roomId ?? "none"}
-                    sectionKey={roomSectionKey(group.roomId)}
-                    title={group.name}
-                    count={group.devices.length}
-                    activeCount={
-                      group.devices.filter((device) =>
-                        isCapabilitiesActive(device.capabilities),
-                      ).length
-                    }
-                    collapsed={sectionCollapsed(roomSectionKey(group.roomId))}
-                    onToggle={() => toggleSection(roomSectionKey(group.roomId))}
+                    sectionKey={DEVICES_SECTION}
+                    title="Устройства"
+                    count={filteredDevices.length}
+                    activeCount={activeDeviceCount}
+                    collapsed={sectionCollapsed(DEVICES_SECTION)}
+                    onToggle={() => toggleSection(DEVICES_SECTION)}
                   >
                     <DeviceGrid
-                      devices={group.devices}
+                      devices={filteredDevices}
                       favoriteDevices={favoriteSets.devices}
                       onToggleFavorite={(id) => favorite("device", id)}
                       execute={executeDevice}
                     />
                   </CollapsibleSection>
-                ))}
-              </div>
-            ) : (
-              <CollapsibleSection
-                sectionKey={DEVICES_SECTION}
-                title="Устройства"
-                count={filteredDevices.length}
-                activeCount={activeDeviceCount}
-                collapsed={sectionCollapsed(DEVICES_SECTION)}
-                onToggle={() => toggleSection(DEVICES_SECTION)}
-              >
-                <DeviceGrid
-                  devices={filteredDevices}
-                  favoriteDevices={favoriteSets.devices}
-                  onToggleFavorite={(id) => favorite("device", id)}
-                  execute={executeDevice}
-                />
-              </CollapsibleSection>
+                )}
+
+                {readonlyDevices.length === 0 ? null : (
+                  <CollapsibleSection
+                    sectionKey={READONLY_SECTION}
+                    title="Без управления"
+                    count={readonlyDevices.length}
+                    collapsed={sectionCollapsed(READONLY_SECTION)}
+                    onToggle={() => toggleSection(READONLY_SECTION)}
+                  >
+                    <DeviceGrid
+                      devices={readonlyDevices}
+                      favoriteDevices={favoriteSets.devices}
+                      onToggleFavorite={(id) => favorite("device", id)}
+                      execute={executeDevice}
+                    />
+                  </CollapsibleSection>
+                )}
+              </>
             )}
           </>
         )}
@@ -609,7 +960,7 @@ function RoomTabs({
             type="button"
             aria-pressed={value === tab.id}
             className={cn(
-              "inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1 text-xs transition-colors",
+              "inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs transition-colors",
               value === tab.id
                 ? "bg-state-active text-foreground"
                 : "text-muted-foreground hover:bg-state-hover hover:text-foreground",
@@ -629,48 +980,29 @@ function RoomTabs({
   );
 }
 
-function HouseholdSelector({
-  households,
-  value,
-  onChange,
+function HouseholdChip({
+  label,
+  active,
+  onClick,
 }: {
-  households: Array<{ id: string; name: string }>;
-  value: string;
-  onChange(value: string): void;
+  label: string;
+  active: boolean;
+  onClick(): void;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-1.5 text-xs">
-      <Icon name="Building2" className="size-3.5 text-muted-foreground" />
-      <button
-        type="button"
-        aria-pressed={value === "all"}
-        className={cn(
-          "rounded-md border px-2 py-0.5 transition-colors",
-          value === "all"
-            ? "border-primary bg-primary text-primary-foreground"
-            : "border-border bg-card text-muted-foreground hover:text-foreground",
-        )}
-        onClick={() => onChange("all")}
-      >
-        Все дома
-      </button>
-      {households.map((household) => (
-        <button
-          key={household.id}
-          type="button"
-          aria-pressed={value === household.id}
-          className={cn(
-            "rounded-md border px-2 py-0.5 transition-colors",
-            value === household.id
-              ? "border-primary bg-primary text-primary-foreground"
-              : "border-border bg-card text-muted-foreground hover:text-foreground",
-          )}
-          onClick={() => onChange(household.id)}
-        >
-          {household.name}
-        </button>
-      ))}
-    </div>
+    <button
+      type="button"
+      aria-pressed={active}
+      className={cn(
+        "rounded-full border px-2.5 py-1 text-xs transition-colors",
+        active
+          ? "border-primary bg-primary text-primary-foreground"
+          : "border-border bg-card text-muted-foreground hover:text-foreground",
+      )}
+      onClick={onClick}
+    >
+      {label}
+    </button>
   );
 }
 
@@ -678,7 +1010,7 @@ function FavoritesEmptyState() {
   return (
     <div
       role="status"
-      className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border px-4 py-10 text-center text-sm text-muted-foreground"
+      className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-border px-4 py-10 text-center text-sm text-muted-foreground"
     >
       <Icon name="Star" className="size-6" />
       <p>
@@ -699,7 +1031,7 @@ function EmptyState({
   return (
     <div
       role="status"
-      className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border px-4 py-10 text-center text-sm text-muted-foreground"
+      className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-border px-4 py-10 text-center text-sm text-muted-foreground"
     >
       <Icon name="SearchX" className="size-6" />
       {hasDevices ? (

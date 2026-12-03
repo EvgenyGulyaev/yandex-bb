@@ -109,6 +109,10 @@ export const roomSchema = z.object({
 
 export type Room = z.infer<typeof roomSchema>;
 
+export const connectionStateSchema = z.enum(["online", "offline", "unknown"]);
+
+export type ConnectionState = z.infer<typeof connectionStateSchema>;
+
 export const deviceSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -120,6 +124,7 @@ export const deviceSchema = z.object({
   capabilities: z.array(smartHomeCapabilitySchema),
   properties: z.array(smartHomePropertySchema),
   lastUpdated: z.number().nullable(),
+  connectionState: connectionStateSchema.default("unknown"),
 });
 
 export type SmartHomeDevice = z.infer<typeof deviceSchema>;

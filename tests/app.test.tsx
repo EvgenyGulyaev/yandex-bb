@@ -49,6 +49,7 @@ const snapshot: SmartHomeSnapshot = {
       ],
       properties: [],
       lastUpdated: null,
+      connectionState: "online",
     },
     {
       id: "dev-socket",
@@ -63,6 +64,7 @@ const snapshot: SmartHomeSnapshot = {
         { instance: "power", kind: "float", value: 1234, unit: "watt" },
       ],
       lastUpdated: null,
+      connectionState: "online",
     },
   ],
   scenarios: [
@@ -76,8 +78,10 @@ const favorites = { deviceIds: [], groupIds: [], scenarioIds: [] };
 function renderDashboard(overrides: {
   snapshot?: SmartHomeSnapshot | null;
   deviceAction?: (input: { deviceId: string; actions: unknown[] }) => unknown;
+  batchDeviceAction?: (input: { deviceIds: string[]; actions: unknown[] }) => unknown;
   runScenario?: (input: { scenarioId: string }) => unknown;
   toggleFavorite?: (input: { kind: string; id: string }) => unknown;
+  hideOfflineDevices?: boolean;
 } = {}): RenderedSlot {
   return renderSlot(panel, { subPath: "" }, {
     rpc: {
@@ -87,6 +91,7 @@ function renderDashboard(overrides: {
         favorites,
         pollIntervalSec: 0,
         showOtherDevices: true,
+        hideOfflineDevices: overrides.hideOfflineDevices ?? true,
         error: null,
       }),
       getStatus: () => ({
@@ -94,10 +99,13 @@ function renderDashboard(overrides: {
         providerId: "yandex-official",
         pollIntervalSec: 0,
         showOtherDevices: true,
+        hideOfflineDevices: true,
       }),
       testConnection: () => ({ ok: true, deviceCount: 2, scenarioCount: 2 }),
       deviceAction: (input: { deviceId: string; actions: unknown[] }) =>
         overrides.deviceAction?.(input) ?? { ok: true },
+      batchDeviceAction: (input: { deviceIds: string[]; actions: unknown[] }) =>
+        overrides.batchDeviceAction?.(input) ?? { ok: true },
       groupAction: () => ({ ok: true }),
       runScenario: (input: { scenarioId: string }) =>
         overrides.runScenario?.(input) ?? { ok: true },
@@ -153,8 +161,8 @@ describe("панель «Умный дом»", () => {
     expect(screen.getByText("Люстры кухни")).toBeTruthy();
     expect(screen.getAllByText("Люстра").length).toBeGreaterThan(0);
     expect(screen.getByText("Розетка чайника")).toBeTruthy();
-    expect(screen.getByText("Вкл · 40%")).toBeTruthy();
-    expect(screen.getByText(/1234 Вт/)).toBeTruthy();
+    expect(screen.getAllByText("40%").length).toBeGreaterThan(0);
+    expect(screen.getByText("Выключено")).toBeTruthy();
   });
 
   it("переключает розетку через компактный тумблер", async () => {
@@ -209,7 +217,7 @@ describe("панель «Умный дом»", () => {
     expect(calls[0]?.kind).toBe("scenario");
   });
 
-  it("держит карточку компактной и раскрывает параметры по кнопке", async () => {
+  it("показывает встроенную капсулу яркости без раскрытия параметров", async () => {
     const calls: Array<{ deviceId: string; actions: unknown[] }> = [];
     renderDashboard({
       deviceAction: (input) => {
@@ -219,10 +227,7 @@ describe("панель «Умный дом»", () => {
     });
 
     await screen.findByText("Люстра");
-    expect(screen.getByText("Вкл · 40%")).toBeTruthy();
-    expect(screen.queryByLabelText("Яркость")).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "Параметры «Люстра»" }));
+    expect(screen.getAllByText("40%").length).toBeGreaterThan(0);
 
     const slider = await screen.findByLabelText("Яркость");
     fireEvent.change(slider, { target: { value: "75" } });
@@ -233,6 +238,37 @@ describe("панель «Умный дом»", () => {
         { deviceId: "dev-light", actions: [{ kind: "brightness", value: 75 }] },
       ]);
     });
+    expect(screen.queryByRole("button", { name: "Параметры «Люстра»" })).toBeNull();
+  });
+
+  it("раскрывает дополнительные параметры лампы при наличии температуры", async () => {
+    const withTemperature: SmartHomeSnapshot = {
+      ...snapshot,
+      devices: snapshot.devices.map((device) =>
+        device.id === "dev-light"
+          ? {
+              ...device,
+              capabilities: [
+                ...device.capabilities,
+                {
+                  kind: "temperature_k" as const,
+                  retrievable: true,
+                  value: 4000,
+                  min: 2700,
+                  max: 6500,
+                },
+              ],
+            }
+          : device,
+      ),
+    };
+    renderDashboard({ snapshot: withTemperature });
+
+    await screen.findByText("Люстра");
+    expect(await screen.findByLabelText("Яркость")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Параметры «Люстра»" }));
+    expect(await screen.findByText("Цветовая температура")).toBeTruthy();
   });
 
   it("фильтрует устройства по поиску и комнатам", async () => {
@@ -263,6 +299,7 @@ describe("панель «Умный дом»", () => {
           favorites: { deviceIds: ["dev-socket"], groupIds: [], scenarioIds: ["scn-2"] },
           pollIntervalSec: 0,
           showOtherDevices: true,
+          hideOfflineDevices: true,
           error: null,
         }),
         getStatus: () => ({
@@ -270,9 +307,11 @@ describe("панель «Умный дом»", () => {
           providerId: "yandex-official",
           pollIntervalSec: 0,
           showOtherDevices: true,
+          hideOfflineDevices: true,
         }),
         testConnection: () => ({ ok: true }),
         deviceAction: () => ({ ok: true }),
+        batchDeviceAction: () => ({ ok: true }),
         groupAction: () => ({ ok: true }),
         runScenario: () => ({ ok: true }),
       } as never,
@@ -305,6 +344,7 @@ describe("панель «Умный дом»", () => {
           capabilities: [{ kind: "on_off", retrievable: true, split: false, on: false }],
           properties: [],
           lastUpdated: null,
+          connectionState: "online",
         },
       ],
     };
@@ -390,6 +430,7 @@ describe("панель «Умный дом»", () => {
           favorites,
           pollIntervalSec: 0,
           showOtherDevices: true,
+          hideOfflineDevices: true,
           error: "Сервис временно недоступен",
         }),
         getStatus: () => ({
@@ -397,9 +438,11 @@ describe("панель «Умный дом»", () => {
           providerId: "yandex-official",
           pollIntervalSec: 0,
           showOtherDevices: true,
+          hideOfflineDevices: true,
         }),
         testConnection: () => ({ ok: false, error: "нет" }),
         deviceAction: () => ({ ok: true }),
+        batchDeviceAction: () => ({ ok: true }),
         groupAction: () => ({ ok: true }),
         runScenario: () => ({ ok: true }),
         toggleFavorite: () => ({ favorites }),
@@ -434,6 +477,7 @@ describe("панель «Умный дом»", () => {
           ],
           properties: [],
           lastUpdated: null,
+          connectionState: "online",
         },
       ],
     };
@@ -536,6 +580,7 @@ describe("панель «Умный дом»", () => {
           capabilities: [{ kind: "on_off", retrievable: true, split: false, on: true }],
           properties: [],
           lastUpdated: null,
+          connectionState: "online",
         },
       ],
     };
@@ -555,6 +600,148 @@ describe("панель «Умный дом»", () => {
     expect(screen.getByRole("button", { name: "Спальня 1" })).toBeTruthy();
     expect(await screen.findByText("Лампа на даче")).toBeTruthy();
     expect(screen.queryByText("Люстра")).toBeNull();
+  });
+
+  it("добавляет дом к дублирующимся комнатам и скрывает пустые комнаты", async () => {
+    const duplicated: SmartHomeSnapshot = {
+      ...snapshot,
+      households: [
+        { id: "hh", name: "Дом 1" },
+        { id: "hh2", name: "Дом 2" },
+      ],
+      rooms: [
+        { id: "room", name: "Зал", householdId: "hh" },
+        { id: "room-2", name: "Зал", householdId: "hh2" },
+        { id: "room-empty", name: "Игровая", householdId: "hh" },
+      ],
+      groups: [],
+      scenarios: [],
+      devices: [
+        {
+          ...snapshot.devices[0]!,
+          roomId: "room",
+          householdId: "hh",
+        },
+        {
+          id: "dev-dacha",
+          name: "Лампа в доме 2",
+          type: "devices.types.light",
+          category: "light",
+          roomId: "room-2",
+          householdId: "hh2",
+          groupIds: [],
+          capabilities: [{ kind: "on_off", retrievable: true, split: false, on: true }],
+          properties: [],
+          lastUpdated: null,
+          connectionState: "online",
+        },
+      ],
+    };
+    renderDashboard({ snapshot: duplicated });
+
+    await screen.findByText("Лампа в доме 2");
+    expect(
+      screen.getAllByRole("button", { name: /Зал · Дом 1/ }).length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(
+      screen.getAllByRole("button", { name: /Зал · Дом 2/ }).length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("Зал · Дом 1").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Зал · Дом 2").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Игровая")).toBeNull();
+  });
+
+  it("переключает всю комнату мастер-тумблером через batchDeviceAction", async () => {
+    const calls: Array<{ deviceIds: string[]; actions: unknown[] }> = [];
+    renderDashboard({
+      batchDeviceAction: (input) => {
+        calls.push(input);
+        return { ok: true };
+      },
+    });
+
+    await screen.findByText("Люстра");
+    const master = screen.getByRole("switch", {
+      name: "Выключить всё в «Кухня»",
+    });
+    fireEvent.click(master);
+
+    await waitFor(() => {
+      expect(calls).toEqual([
+        {
+          deviceIds: ["dev-light", "dev-socket"],
+          actions: [{ kind: "on_off", on: false }],
+        },
+      ]);
+    });
+  });
+
+  it("скрывает оффлайн-устройства и показывает их по чипу", async () => {
+    const offline: SmartHomeSnapshot = {
+      ...snapshot,
+      devices: [
+        ...snapshot.devices,
+        {
+          id: "dev-off",
+          name: "Лампа в подвале",
+          type: "devices.types.light",
+          category: "light",
+          roomId: "room",
+          householdId: "hh",
+          groupIds: [],
+          capabilities: [{ kind: "on_off", retrievable: true, split: false, on: false }],
+          properties: [],
+          lastUpdated: null,
+          connectionState: "offline",
+        },
+      ],
+    };
+    renderDashboard({ snapshot: offline, hideOfflineDevices: true });
+
+    await screen.findByText("Люстра");
+    expect(screen.queryByText("Лампа в подвале")).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Оффлайн: 1 (скрыты)" }),
+    );
+
+    expect(await screen.findByText("Лампа в подвале")).toBeTruthy();
+    expect(screen.getByText("Не в сети")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Оффлайн: 1 (показаны)" }),
+    ).toBeTruthy();
+  });
+
+  it("выносит неуправляемые устройства в свёрнутую секцию «Без управления»", async () => {
+    const withHub: SmartHomeSnapshot = {
+      ...snapshot,
+      devices: [
+        ...snapshot.devices,
+        {
+          id: "dev-hub",
+          name: "Хаб",
+          type: "devices.types.hub",
+          category: "other",
+          roomId: "room",
+          householdId: "hh",
+          groupIds: [],
+          capabilities: [],
+          properties: [],
+          lastUpdated: null,
+          connectionState: "online",
+        },
+      ],
+    };
+    renderDashboard({ snapshot: withHub });
+
+    await screen.findByText("Люстра");
+    expect(screen.queryByText("Хаб")).toBeNull();
+
+    const header = sectionHeader(/^Без управления/);
+    expect(header.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(header);
+
+    expect(await screen.findByText("Хаб")).toBeTruthy();
   });
 
   it("показывает пустое состояние вкладки «Избранное»", async () => {

@@ -8,8 +8,15 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { CapabilityControls } from "./CapabilityControls";
+import { RangeControl } from "./RangeControl";
 import { useOptimisticCapabilities } from "./use-optimistic-capabilities";
-import { capabilityOf, categoryIcon, groupCapabilities } from "./format";
+import {
+  capabilityOf,
+  categoryIcon,
+  deviceTone,
+  groupCapabilities,
+  type DeviceTone,
+} from "./format";
 import { PowerToggle, StarButton } from "./DeviceCard";
 
 export function GroupCard({
@@ -34,40 +41,67 @@ export function GroupCard({
   );
   const onOff = capabilityOf(capabilities, "on_off");
   const isOn = onOff?.on === true;
-  const hasControls = capabilities.some((capability) => capability.kind !== "on_off");
   const brightness = capabilityOf(capabilities, "brightness");
-  const summaryParts = [`Группа · ${group.deviceIds.length} устр.`];
-  if (brightness?.value !== null && brightness?.value !== undefined) {
-    summaryParts.push(`${Math.round(brightness.value)}%`);
-  }
+  const tone = deviceTone(group.category, isOn);
+  const extraControls = capabilities.some(
+    (capability) => capability.kind !== "on_off" && capability.kind !== "brightness",
+  );
+  const capsule = isOn && brightness !== undefined;
+  const showParams = extraControls || (brightness !== undefined && !capsule);
+  const summary = `Группа · ${group.deviceIds.length} устр.`;
 
   return (
     <div
       className={cn(
-        "flex min-h-16 flex-col justify-center rounded-lg border border-border bg-card p-2.5 transition-colors",
-        isOn && "border-primary/40",
+        "group flex flex-col rounded-2xl border p-3 transition-colors",
+        cardToneClasses(tone),
+        "hover:border-border",
       )}
     >
       <div className="flex items-center gap-2">
-        <div
-          className={cn(
-            "flex size-8 shrink-0 items-center justify-center rounded-md border border-border",
-            isOn ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground",
-          )}
-        >
-          <Icon name={categoryIcon(group.category)} className="size-4" />
-        </div>
+        {onOff === undefined ? (
+          <div className={cn(iconBaseClasses, iconToneClasses(tone))}>
+            <Icon name={categoryIcon(group.category)} className="size-4" />
+          </div>
+        ) : (
+          <button
+            type="button"
+            className={cn(
+              iconBaseClasses,
+              iconToneClasses(tone),
+              "cursor-pointer transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+            )}
+            aria-label={`Переключить «${group.name}»`}
+            disabled={pending}
+            onClick={() => {
+              void run([{ kind: "on_off", on: !isOn }]);
+            }}
+          >
+            <Icon name={categoryIcon(group.category)} className="size-4" />
+          </button>
+        )}
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium" title={group.name}>
+          <p className="truncate text-[13px] font-medium leading-tight" title={group.name}>
             {group.name}
           </p>
-          <p className="truncate text-xs text-muted-foreground">
-            {summaryParts.join(" · ")}
+          <p className="truncate text-[11px] text-muted-foreground">
+            {summary}
+            {!isOn && brightness?.value !== null && brightness?.value !== undefined
+              ? ` · ${Math.round(brightness.value)}%`
+              : ""}
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
-          <StarButton active={favorite} onClick={onToggleFavorite} />
-          {hasControls ? (
+        <div className="flex shrink-0 items-center gap-0.5">
+          <StarButton
+            active={favorite}
+            onClick={onToggleFavorite}
+            className={cn(
+              favorite
+                ? "opacity-100"
+                : "opacity-40 group-hover:opacity-100 focus-visible:opacity-100",
+            )}
+          />
+          {showParams ? (
             <Button
               variant="ghost"
               size="icon"
@@ -87,6 +121,7 @@ export function GroupCard({
               name={group.name}
               on={isOn}
               pending={pending}
+              tone={tone}
               onToggle={() => {
                 void run([{ kind: "on_off", on: !isOn }]);
               }}
@@ -95,11 +130,63 @@ export function GroupCard({
         </div>
       </div>
 
-      {expanded && hasControls ? (
-        <div className="mt-2.5 flex flex-col gap-2.5 border-t border-border pt-2.5">
-          <CapabilityControls capabilities={capabilities} disabled={pending} run={run} />
+      {capsule && brightness !== undefined ? (
+        <div className="mt-2">
+          <RangeControl
+            label="Яркость"
+            value={brightness.value}
+            min={brightness.min}
+            max={brightness.max}
+            step={Math.max(1, brightness.precision)}
+            format={(value) => `${Math.round(value)}%`}
+            variant="capsule"
+            disabled={pending}
+            onCommit={(value) => {
+              void run([{ kind: "brightness", value }]);
+            }}
+          />
+        </div>
+      ) : null}
+
+      {expanded && (extraControls || (brightness !== undefined && !capsule)) ? (
+        <div className="mt-2.5 flex flex-col gap-2.5 border-t border-border/70 pt-2.5">
+          <CapabilityControls
+            capabilities={capabilities}
+            disabled={pending}
+            hideBrightness={capsule}
+            run={run}
+          />
         </div>
       ) : null}
     </div>
   );
+}
+
+const iconBaseClasses =
+  "flex size-9 shrink-0 items-center justify-center rounded-full";
+
+function cardToneClasses(tone: DeviceTone): string {
+  switch (tone) {
+    case "amber":
+      return "border-amber-500/35 bg-amber-500/[0.07] dark:border-amber-400/30 dark:bg-amber-400/[0.08]";
+    case "emerald":
+      return "border-emerald-500/35 bg-emerald-500/[0.06] dark:border-emerald-400/30 dark:bg-emerald-400/[0.08]";
+    case "primary":
+      return "border-primary/35 bg-primary/[0.06]";
+    default:
+      return "border-border/70 bg-card";
+  }
+}
+
+function iconToneClasses(tone: DeviceTone): string {
+  switch (tone) {
+    case "amber":
+      return "bg-amber-500/20 text-amber-600 dark:bg-amber-400/20 dark:text-amber-300";
+    case "emerald":
+      return "bg-emerald-500/15 text-emerald-600 dark:bg-emerald-400/20 dark:text-emerald-300";
+    case "primary":
+      return "bg-primary/15 text-primary";
+    default:
+      return "bg-muted/80 text-muted-foreground";
+  }
 }

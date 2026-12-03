@@ -77,6 +77,24 @@ export function isCapabilitiesActive(capabilities: SmartHomeCapability[]): boole
   return capabilityOf(capabilities, "on_off")?.on === true;
 }
 
+export type DeviceTone = "neutral" | "amber" | "emerald" | "primary";
+
+export function deviceTone(
+  category: DeviceCategory,
+  isOn: boolean,
+): DeviceTone {
+  if (!isOn) return "neutral";
+  if (category === "light") return "amber";
+  if (category === "socket" || category === "switch") return "emerald";
+  return "primary";
+}
+
+export function isOfflineDevice(
+  device: Pick<SmartHomeDevice, "connectionState">,
+): boolean {
+  return device.connectionState === "offline";
+}
+
 export function formatPropertyValue(property: SmartHomeProperty): string {
   const unit = propertyUnit(property.instance, property.unit);
   const suffix = unit === null ? "" : ` ${unit}`;
@@ -110,21 +128,23 @@ export function formatDeviceSummary(
   device: Pick<SmartHomeDevice, "capabilities" | "properties">,
 ): string {
   const { capabilities } = device;
-  const parts: string[] = [];
   const onOff = capabilityOf(capabilities, "on_off");
-  if (onOff === undefined) parts.push("Без переключателя");
-  else parts.push(onOff.on === true ? "Вкл" : "Выкл");
-
-  if (onOff?.on === true) {
-    const brightness = capabilityOf(capabilities, "brightness");
-    if (brightness?.value !== null && brightness?.value !== undefined) {
-      parts.push(`${Math.round(brightness.value)}%`);
-    }
-    const temperature = capabilityOf(capabilities, "temperature_k");
-    if (temperature?.value !== null && temperature?.value !== undefined) {
-      parts.push(`${Math.round(temperature.value)} K`);
-    }
+  if (onOff === undefined) {
+    const property = primaryProperty(device.properties);
+    return property === null ? "Без управления" : formatPropertyValue(property);
   }
+  if (onOff.on !== true) return "Выключено";
+
+  const parts: string[] = [];
+  const brightness = capabilityOf(capabilities, "brightness");
+  if (brightness?.value !== null && brightness?.value !== undefined) {
+    parts.push(`${Math.round(brightness.value)}%`);
+  }
+  const temperature = capabilityOf(capabilities, "temperature_k");
+  if (temperature?.value !== null && temperature?.value !== undefined) {
+    parts.push(`${Math.round(temperature.value)} K`);
+  }
+  if (parts.length === 0) parts.push("Включено");
 
   const property = primaryProperty(device.properties);
   if (property !== null) parts.push(formatPropertyValue(property));

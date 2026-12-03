@@ -11,6 +11,7 @@ export interface CollapsibleSectionProps {
   activeCount?: number;
   collapsed: boolean;
   onToggle(): void;
+  trailing?: ReactNode;
   children: ReactNode;
 }
 
@@ -21,6 +22,7 @@ export function CollapsibleSection({
   activeCount,
   collapsed,
   onToggle,
+  trailing,
   children,
 }: CollapsibleSectionProps) {
   const highlighted = activeCount !== undefined && activeCount > 0;
@@ -34,32 +36,35 @@ export function CollapsibleSection({
   return (
     <section className="flex flex-col gap-2" data-section={sectionKey}>
       <h2>
-        <button
-          type="button"
-          aria-expanded={!collapsed}
-          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-state-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          onClick={onToggle}
-        >
-          <Icon
-            name={collapsed ? "ChevronRight" : "ChevronDown"}
-            className="size-3.5 shrink-0 text-muted-foreground"
-          />
-          <span className="min-w-0 flex-1 truncate text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            {title}
-          </span>
-          {badge === undefined ? null : (
-            <span
-              className={cn(
-                "shrink-0 rounded-full border px-1.5 text-[10px] font-normal tabular-nums",
-                highlighted
-                  ? "border-primary/40 bg-primary/10 text-primary"
-                  : "border-border text-muted-foreground",
-              )}
-            >
-              {badge}
+        <div className="flex items-center gap-2 rounded-xl px-2 py-1.5 transition-colors hover:bg-state-hover/70">
+          <button
+            type="button"
+            aria-expanded={!collapsed}
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            onClick={onToggle}
+          >
+            <Icon
+              name={collapsed ? "ChevronRight" : "ChevronDown"}
+              className="size-3.5 shrink-0 text-muted-foreground"
+            />
+            <span className="min-w-0 flex-1 truncate text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              {title}
             </span>
-          )}
-        </button>
+            {badge === undefined ? null : (
+              <span
+                className={cn(
+                  "shrink-0 rounded-full border px-1.5 text-[10px] font-normal tabular-nums",
+                  highlighted
+                    ? "border-primary/40 bg-primary/10 text-primary"
+                    : "border-border text-muted-foreground",
+                )}
+              >
+                {badge}
+              </span>
+            )}
+          </button>
+          {trailing === undefined ? null : <div className="shrink-0">{trailing}</div>}
+        </div>
       </h2>
       {collapsed ? null : children}
     </section>

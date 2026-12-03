@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   OfficialYandexProvider,
+  RateLimitError,
   serializeAction,
 } from "../src/provider/official-yandex";
 import type { SmartHomeAction } from "../src/shared/schema";
@@ -335,6 +336,22 @@ describe("OfficialYandexProvider.getSnapshot", () => {
       },
     ]);
   });
+
+  it("читает online/offline/unknown из device.state", async () => {
+    const { fetchImpl } = makeFetch(() => ({
+      status: "ok",
+      devices: [
+        { id: "dev-on", name: "Онлайн", type: "devices.types.light", state: "online" },
+        { id: "dev-off", name: "Оффлайн", type: "devices.types.light", state: "offline" },
+        { id: "dev-unknown", name: "Без состояния", type: "devices.types.light" },
+      ],
+    }));
+    const snapshot = await provider(fetchImpl).getSnapshot();
+    const byId = new Map(snapshot.devices.map((device) => [device.id, device]));
+    expect(byId.get("dev-on")?.connectionState).toBe("online");
+    expect(byId.get("dev-off")?.connectionState).toBe("offline");
+    expect(byId.get("dev-unknown")?.connectionState).toBe("unknown");
+  });
 });
 
 describe("сериализация действий", () => {
@@ -540,5 +557,107 @@ describe("ошибки транспорта", () => {
     const { fetchImpl, calls } = makeFetch(() => userInfo);
     await provider(fetchImpl, { baseUrl: "http://localhost:4010/" }).getSnapshot();
     expect(calls[0]?.url).toBe("http://localhost:4010/v1.0/user/info");
+  });
+});
+
+describe("пакетные команды и состояние устройства", () => {
+  it("отправляет один POST со всеми устройствами и собирает offlineDeviceIds", async () => {
+    const { fetchImpl, calls } = makeFetch(() => ({
+      status: "ok",
+      devices: [
+        {
+          id: "dev-1",
+          capabilities: [
+            {
+              type: "devices.capabilities.on_off",
+              state: {
+                instance: "on",
+                action_result: { status: "ERROR", error_code: "DEVICE_UNREACHABLE" },
+              },
+            },
+          ],
+        },
+        {
+          id: "dev-2",
+          capabilities: [
+            {
+              type: "devices.capabilities.on_off",
+              state: {
+                instance: "on",
+                action_result: { status: "OK" },
+              },
+            },
+          ],
+        },
+      ],
+    }));
+
+    const result = await provider(fetchImpl).executeBatchDeviceAction(
+      ["dev-1", "dev-2"],
+      [{ kind: "on_off", on: true }],
+    );
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("https://api.iot.yandex.net/v1.0/devices/actions");
+    expect(calls[0]?.init?.method).toBe("POST");
+    const payload = JSON.parse(String(calls[0]?.init?.body)) as {
+      devices: Array<{ id: string; actions: unknown[] }>;
+    };
+    expect(payload.devices.map((device) => device.id)).toEqual(["dev-1", "dev-2"]);
+    expect(payload.devices[0]?.actions).toEqual([
+      { type: "devices.capabilities.on_off", state: { instance: "on", value: true } },
+    ]);
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("DEVICE_UNREACHABLE");
+    expect(result.offlineDeviceIds).toEqual(["dev-1"]);
+  });
+
+  it("возвращает успех, когда все устройства выполнили команду", async () => {
+    const { fetchImpl } = makeFetch(() => ({
+      status: "ok",
+      devices: [{ id: "dev-1", capabilities: [] }],
+    }));
+    const result = await provider(fetchImpl).executeBatchDeviceAction(
+      ["dev-1"],
+      [{ kind: "on_off", on: false }],
+    );
+    expect(result).toEqual({ ok: true, offlineDeviceIds: [] });
+  });
+
+  it("читает состояние online/offline из /devices/:id", async () => {
+    const { fetchImpl, calls } = makeFetch((call) => {
+      if (call.url.endsWith("/v1.0/devices/on-1")) {
+        return { status: "ok", state: "online" };
+      }
+      if (call.url.endsWith("/v1.0/devices/off-1")) {
+        return { status: "ok", payload: { state: "offline" } };
+      }
+      return { status: "ok" };
+    });
+    const instance = provider(fetchImpl);
+    await expect(instance.getDeviceState("on-1")).resolves.toBe("online");
+    await expect(instance.getDeviceState("off-1")).resolves.toBe("offline");
+    await expect(instance.getDeviceState("unknown-1")).resolves.toBe("unknown");
+    expect(calls.map((call) => call.url)).toEqual([
+      "https://api.iot.yandex.net/v1.0/devices/on-1",
+      "https://api.iot.yandex.net/v1.0/devices/off-1",
+      "https://api.iot.yandex.net/v1.0/devices/unknown-1",
+    ]);
+  });
+
+  it("бросает RateLimitError на 429", async () => {
+    const { fetchImpl } = makeFetch(
+      () => new Response("{}", { status: 429 }),
+    );
+    const instance = provider(fetchImpl);
+    await expect(instance.getDeviceState("dev-1")).rejects.toBeInstanceOf(
+      RateLimitError,
+    );
+    try {
+      await instance.getDeviceState("dev-1");
+    } catch (error) {
+      expect((error as RateLimitError).isRateLimit).toBe(true);
+      expect(String(error)).not.toContain(TOKEN);
+    }
   });
 });
