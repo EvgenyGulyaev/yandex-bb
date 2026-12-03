@@ -21,6 +21,7 @@ export interface SmartHomeViewState {
   showOtherDevices: boolean;
   hideOfflineDevices: boolean;
   hideSensors: boolean;
+  showGroups: boolean;
   quasarConfigured: boolean;
   realtimeConnected: boolean;
   stations: SmartHomeStation[];
@@ -49,6 +50,7 @@ const INITIAL_STATE: SmartHomeViewState = {
   showOtherDevices: true,
   hideOfflineDevices: true,
   hideSensors: true,
+  showGroups: false,
   quasarConfigured: false,
   realtimeConnected: false,
   stations: [],
@@ -102,6 +104,7 @@ export function useSmartHome() {
           showOtherDevices: result.showOtherDevices,
           hideOfflineDevices: result.hideOfflineDevices,
           hideSensors: result.hideSensors,
+          showGroups: result.showGroups,
           error: result.error,
         }));
         void loadStations();

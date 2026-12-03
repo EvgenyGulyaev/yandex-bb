@@ -378,6 +378,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
   }, [filteredDevices, roomDisplayNameById]);
 
   const filteredGroups = useMemo(() => {
+    if (!state.showGroups) return [];
     const groups = snapshot?.groups ?? [];
     if (groups.length === 0) return [];
     const roomDeviceIds =
@@ -419,6 +420,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
     });
   }, [
     snapshot,
+    state.showGroups,
     term,
     categoryFilter,
     stateFilter,
@@ -509,7 +511,6 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
   const visibleSectionKeys = useMemo(() => {
     const keys: string[] = [];
     if (filteredScenarios.length > 0) keys.push(SCENARIOS_SECTION);
-    if (filteredGroups.length > 0) keys.push(GROUPS_SECTION);
     if (filteredStations.length > 0) keys.push(STATIONS_SECTION);
     if (filteredDevices.length > 0) {
       if (roomFilter === "all") {
@@ -518,6 +519,7 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
         keys.push(DEVICES_SECTION);
       }
     }
+    if (filteredGroups.length > 0) keys.push(GROUPS_SECTION);
     if (readonlyDevices.length > 0) keys.push(READONLY_SECTION);
     return keys;
   }, [
@@ -623,7 +625,11 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
     readonlyDevices.length === 0;
 
   const hasVisibleDevices =
-    filteredDevices.length + readonlyDevices.length + filteredStations.length > 0;
+    filteredDevices.length +
+      readonlyDevices.length +
+      filteredStations.length +
+      filteredGroups.length >
+    0;
 
   if (loading) {
     return (
@@ -866,30 +872,6 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
               </CollapsibleSection>
             ) : null}
 
-            {filteredGroups.length > 0 ? (
-              <CollapsibleSection
-                sectionKey={GROUPS_SECTION}
-                title="Группы"
-                count={filteredGroups.length}
-                activeCount={activeGroupCount}
-                collapsed={sectionCollapsed(GROUPS_SECTION)}
-                onToggle={() => toggleSection(GROUPS_SECTION)}
-              >
-                <div className="grid grid-cols-1 items-start gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                  {filteredGroups.map((group) => (
-                    <GroupCard
-                      key={group.id}
-                      group={group}
-                      devices={snapshot?.devices ?? []}
-                      favorite={favoriteSets.groups.has(group.id)}
-                      onToggleFavorite={() => favorite("group", group.id)}
-                      execute={(actions) => executeGroup(group.id, actions)}
-                    />
-                  ))}
-                </div>
-              </CollapsibleSection>
-            ) : null}
-
             {filteredStations.length > 0 ? (
               <CollapsibleSection
                 sectionKey={STATIONS_SECTION}
@@ -1021,6 +1003,30 @@ export function SmartHomePage(_props: PluginNavPanelProps) {
                     />
                   </CollapsibleSection>
                 )}
+
+                {filteredGroups.length > 0 ? (
+                  <CollapsibleSection
+                    sectionKey={GROUPS_SECTION}
+                    title="Группы"
+                    count={filteredGroups.length}
+                    activeCount={activeGroupCount}
+                    collapsed={sectionCollapsed(GROUPS_SECTION)}
+                    onToggle={() => toggleSection(GROUPS_SECTION)}
+                  >
+                    <div className="grid grid-cols-1 items-start gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                      {filteredGroups.map((group) => (
+                        <GroupCard
+                          key={group.id}
+                          group={group}
+                          devices={snapshot?.devices ?? []}
+                          favorite={favoriteSets.groups.has(group.id)}
+                          onToggleFavorite={() => favorite("group", group.id)}
+                          execute={(actions) => executeGroup(group.id, actions)}
+                        />
+                      ))}
+                    </div>
+                  </CollapsibleSection>
+                ) : null}
 
                 {readonlyDevices.length === 0 ? null : (
                   <CollapsibleSection

@@ -50,6 +50,7 @@ export const rpcContract = defineRpcContract({
       showOtherDevices: z.boolean(),
       hideOfflineDevices: z.boolean(),
       hideSensors: z.boolean(),
+      showGroups: z.boolean(),
       quasarConfigured: z.boolean(),
       quasarRealtime: z.boolean(),
       glagolLocal: z.boolean(),
@@ -65,6 +66,7 @@ export const rpcContract = defineRpcContract({
       showOtherDevices: z.boolean(),
       hideOfflineDevices: z.boolean(),
       hideSensors: z.boolean(),
+      showGroups: z.boolean(),
       error: z.string().nullable(),
     }),
   },
@@ -249,6 +251,11 @@ export function createPlugin(deps: PluginDeps = {}) {
         type: "boolean",
         label: "Скрывать датчики",
         default: true,
+      },
+      showGroups: {
+        type: "boolean",
+        label: "Показывать группы устройств",
+        default: false,
       },
       quasarCookie: {
         type: "string",
@@ -1180,6 +1187,7 @@ export function createPlugin(deps: PluginDeps = {}) {
           showOtherDevices: current.showOtherDevices,
           hideOfflineDevices: current.hideOfflineDevices,
           hideSensors: current.hideSensors,
+          showGroups: current.showGroups,
           quasarConfigured: isQuasarConfigured(),
           quasarRealtime: current.quasarRealtime === true,
           glagolLocal: current.glagolLocal === true,
@@ -1196,6 +1204,7 @@ export function createPlugin(deps: PluginDeps = {}) {
           showOtherDevices: current.showOtherDevices,
           hideOfflineDevices: current.hideOfflineDevices,
           hideSensors: current.hideSensors,
+          showGroups: current.showGroups,
         };
         if (activeProvider === null) {
           return {

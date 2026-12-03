@@ -117,6 +117,7 @@ function renderDashboard(overrides: {
   toggleFavorite?: (input: { kind: string; id: string }) => unknown;
   hideOfflineDevices?: boolean;
   hideSensors?: boolean;
+  showGroups?: boolean;
   quasarConfigured?: boolean;
   realtimeConnected?: boolean;
   stations?: SmartHomeStation[];
@@ -127,6 +128,7 @@ function renderDashboard(overrides: {
 } = {}): RenderedSlot {
   const quasarConfigured = overrides.quasarConfigured ?? false;
   const realtimeConnected = overrides.realtimeConnected ?? false;
+  const showGroups = overrides.showGroups ?? false;
   return renderSlot(panel, { subPath: "" }, {
     rpc: {
       getSnapshot: () => ({
@@ -137,6 +139,7 @@ function renderDashboard(overrides: {
         showOtherDevices: true,
         hideOfflineDevices: overrides.hideOfflineDevices ?? true,
         hideSensors: overrides.hideSensors ?? true,
+        showGroups,
         error: null,
       }),
       getStatus: () => ({
@@ -146,6 +149,7 @@ function renderDashboard(overrides: {
         showOtherDevices: true,
         hideOfflineDevices: true,
         hideSensors: true,
+        showGroups,
         quasarConfigured,
         quasarRealtime: true,
         glagolLocal: true,
@@ -249,7 +253,7 @@ describe("панель «Умный дом»", () => {
   });
 
   it("рендерит сценарии, группы, свет и розетки", async () => {
-    renderDashboard();
+    renderDashboard({ showGroups: true });
     expect(await screen.findByText("Доброе утро")).toBeTruthy();
     expect(screen.getByText("Ночь")).toBeTruthy();
     expect(screen.getByText("Люстры кухни")).toBeTruthy();
@@ -257,6 +261,14 @@ describe("панель «Умный дом»", () => {
     expect(screen.getByText("Розетка чайника")).toBeTruthy();
     expect(screen.getAllByText("40%").length).toBeGreaterThan(0);
     expect(screen.getByText("Выключено")).toBeTruthy();
+  });
+
+  it("скрывает секцию «Группы» по умолчанию", async () => {
+    renderDashboard();
+    await screen.findByText("Розетка чайника");
+
+    expect(screen.queryByText("Люстры кухни")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Группы/ })).toBeNull();
   });
 
   it("переключает розетку через компактный тумблер", async () => {
@@ -395,6 +407,7 @@ describe("панель «Умный дом»", () => {
           showOtherDevices: true,
           hideOfflineDevices: true,
           hideSensors: true,
+          showGroups: true,
           error: null,
         }),
         getStatus: () => ({
@@ -465,7 +478,7 @@ describe("панель «Умный дом»", () => {
   });
 
   it("фильтрует устройства и группы по состоянию", async () => {
-    renderDashboard();
+    renderDashboard({ showGroups: true });
     await screen.findByText("Розетка чайника");
 
     expect(screen.getByRole("button", { name: "Активные (1)" })).toBeTruthy();
@@ -494,7 +507,7 @@ describe("панель «Умный дом»", () => {
   });
 
   it("сбрасывает фильтр состояния вместе с остальными фильтрами", async () => {
-    renderDashboard();
+    renderDashboard({ showGroups: true });
     await screen.findByText("Розетка чайника");
 
     fireEvent.click(screen.getByRole("button", { name: "Активные (1)" }));

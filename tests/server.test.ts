@@ -294,6 +294,7 @@ describe("плагин без токена", () => {
       showOtherDevices: true,
       hideOfflineDevices: true,
       hideSensors: true,
+      showGroups: false,
       quasarConfigured: false,
       quasarRealtime: true,
       glagolLocal: true,
@@ -590,6 +591,31 @@ describe("настройки", () => {
       {},
     )) as { hideSensors: boolean };
     expect(offSnapshot.hideSensors).toBe(false);
+  });
+
+  it("showGroups по умолчанию false и переключается настройкой", async () => {
+    const { host } = await load({ settings: { oauthToken: TOKEN } });
+    const defaultStatus = (await host.harness.behavior.callRpc(
+      "getStatus",
+    )) as { showGroups: boolean };
+    expect(defaultStatus.showGroups).toBe(false);
+    const defaultSnapshot = (await host.harness.behavior.callRpc(
+      "getSnapshot",
+      {},
+    )) as { showGroups: boolean };
+    expect(defaultSnapshot.showGroups).toBe(false);
+
+    await host.harness.behavior.setSettings({ showGroups: true });
+
+    const onStatus = (await host.harness.behavior.callRpc("getStatus")) as {
+      showGroups: boolean;
+    };
+    expect(onStatus.showGroups).toBe(true);
+    const onSnapshot = (await host.harness.behavior.callRpc(
+      "getSnapshot",
+      {},
+    )) as { showGroups: boolean };
+    expect(onSnapshot.showGroups).toBe(true);
   });
 });
 
