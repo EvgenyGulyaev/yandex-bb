@@ -271,6 +271,89 @@ describe("QuasarCloudClient", () => {
     expect(result.onlineByDeviceId.get("iot-1")).toBe(true);
   });
 
+  it("разбирает households[].all[] и дозагружает конфигурацию Станции", async () => {
+    const calls: string[] = [];
+    const client = new QuasarCloudClient({
+      session: stubSession(async (method, url) => {
+        calls.push(url);
+        if (url.endsWith("/m/v3/user/devices")) {
+          return {
+            status: "ok",
+            updates_url: "wss://updates.example/ws",
+            households: [
+              {
+                id: "hh-1",
+                name: "Дом",
+                rooms: [{ id: "room-2", devices: [{ id: "iot-station-2" }] }],
+                all: [
+                  {
+                    id: "iot-station",
+                    name: "Станция",
+                    type: "devices.types.smart_speaker.yandex.station",
+                    quasar_info: {
+                      device_id: "q1",
+                      platform: "yandexstation",
+                    },
+                  },
+                  {
+                    id: "iot-lamp",
+                    name: "Лампа",
+                    type: "devices.types.light",
+                    state: "online",
+                  },
+                  {
+                    id: "iot-station-2",
+                    name: "Мини",
+                    type: "devices.types.smart_speaker.yandex.station.mini",
+                    state: "offline",
+                  },
+                ],
+                unconfigured_devices: [{ id: "iot-station", name: "Дубликат" }],
+              },
+            ],
+          };
+        }
+        if (url.endsWith("/m/user/devices/iot-station-2/configuration")) {
+          return {
+            status: "ok",
+            quasar_info: { device_id: "q2", platform: "yandexstation_2" },
+          };
+        }
+        throw new Error(`Неожиданный запрос ${method} ${url}`);
+      }),
+    });
+
+    const result = await client.fetchDevicesAndUpdatesUrl();
+
+    expect(result.updatesUrl).toBe("wss://updates.example/ws");
+    expect(result.speakers).toEqual([
+      {
+        id: "iot-station",
+        quasarId: "q1",
+        platform: "yandexstation",
+        name: "Станция",
+        roomId: null,
+        householdId: "hh-1",
+        online: true,
+      },
+      {
+        id: "iot-station-2",
+        quasarId: "q2",
+        platform: "yandexstation_2",
+        name: "Мини",
+        roomId: "room-2",
+        householdId: "hh-1",
+        online: false,
+      },
+    ]);
+    expect(result.onlineByDeviceId.get("iot-station-2")).toBe(false);
+    expect(result.onlineByDeviceId.get("iot-lamp")).toBe(true);
+    expect(result.onlineByDeviceId.has("iot-station")).toBe(false);
+    expect(calls.filter((url) => url.endsWith("/configuration"))).toEqual([
+      "https://iot.quasar.yandex.ru/m/user/devices/iot-station-2/configuration",
+    ]);
+  });
+
   it("создаёт сценарий один раз и запускает TTS", async () => {
     const calls: { method: string; url: string; body: unknown }[] = [];
     const client = new QuasarCloudClient({
@@ -294,15 +377,60 @@ describe("QuasarCloudClient", () => {
         call.method === "POST" && call.url.endsWith("/m/v4/user/scenarios"),
     );
     expect(creates).toHaveLength(1);
+    const createBody = creates[0]?.body as {
+      steps: {
+        type: string;
+        parameters: {
+          items: {
+            type: string;
+            value: {
+              capabilities: {
+                state: { instance: string; value: { text: string } };
+              }[];
+            };
+          }[];
+        };
+      }[];
+    };
+    expect(createBody.steps[0]?.type).toBe("scenarios.steps.actions.v2");
+    expect(
+      createBody.steps[0]?.parameters.items[0]?.value.capabilities[0]?.state,
+    ).toEqual({ instance: "tts", value: { text: "пустышка" } });
+
     const puts = calls.filter((call) => call.method === "PUT");
     expect(puts).toHaveLength(2);
     const body = puts[0]?.body as {
-      triggers: { value: string }[];
-      steps: { parameters: { items: { state: { instance: string; value: { text: string } } }[] } }[];
+      triggers: { trigger: { type: string; value: string } }[];
+      steps: {
+        type: string;
+        parameters: {
+          items: {
+            id: string;
+            type: string;
+            value: {
+              id: string;
+              item_type: string;
+              capabilities: {
+                type: string;
+                state: { instance: string; value: { text: string } };
+              }[];
+            };
+          }[];
+        };
+      }[];
     };
-    expect(body.triggers[0]?.value).toBe(encodeSpeakerTrigger("q1"));
-    expect(body.steps[0]?.parameters.items[0]?.state.instance).toBe("tts");
-    expect(body.steps[0]?.parameters.items[0]?.state.value.text).toBe("Привет");
+    expect(body.triggers[0]?.trigger.type).toBe("scenario.trigger.voice");
+    expect(body.triggers[0]?.trigger.value).toBe(encodeSpeakerTrigger("q1"));
+    expect(body.steps[0]?.type).toBe("scenarios.steps.actions.v2");
+    const item = body.steps[0]?.parameters.items[0];
+    expect(item?.id).toBe("q1");
+    expect(item?.type).toBe("step.action.item.device");
+    expect(item?.value.id).toBe("q1");
+    expect(item?.value.item_type).toBe("device");
+    const capability = item?.value.capabilities[0];
+    expect(capability?.type).toBe("devices.capabilities.quasar");
+    expect(capability?.state.instance).toBe("tts");
+    expect(capability?.state.value.text).toBe("Привет");
     const actions = calls.filter((call) => call.url.endsWith("/actions"));
     expect(actions.map((call) => call.url)).toEqual([
       "https://iot.quasar.yandex.ru/m/user/scenarios/scn-new/actions",
@@ -337,6 +465,44 @@ describe("QuasarCloudClient", () => {
     expect(calls.some((call) => call.method === "PUT" && call.url.endsWith("/scn-existing"))).toBe(true);
   });
 
+  it("находит существующий сценарий с вложенным trigger", async () => {
+    const calls: { method: string; url: string }[] = [];
+    const client = new QuasarCloudClient({
+      session: stubSession((method, url) => {
+        calls.push({ method, url });
+        if (method === "GET" && url.endsWith("/m/user/scenarios")) {
+          return {
+            status: "ok",
+            scenarios: [
+              {
+                id: "scn-nested",
+                triggers: [
+                  {
+                    trigger: {
+                      type: "scenario.trigger.voice",
+                      value: encodeSpeakerTrigger("q1"),
+                    },
+                  },
+                ],
+              },
+            ],
+          };
+        }
+        return { status: "ok" };
+      }),
+    });
+
+    await client.say("q1", "Привет");
+    expect(
+      calls.filter((call) => call.method === "POST" && call.url.includes("/v4/")),
+    ).toHaveLength(0);
+    expect(
+      calls.some(
+        (call) => call.method === "PUT" && call.url.endsWith("/scn-nested"),
+      ),
+    ).toBe(true);
+  });
+
   it("пересоздаёт сценарий после 404 на PUT", async () => {
     const calls: { method: string; url: string }[] = [];
     let created = 0;
@@ -364,7 +530,28 @@ describe("QuasarCloudClient", () => {
   });
 
   it("отправляет текстовую команду и действия плеера", async () => {
+    interface ScenarioBody {
+      triggers: { trigger: { type: string; value: string } }[];
+      steps: {
+        type: string;
+        parameters: {
+          items: {
+            id: string;
+            type: string;
+            value: {
+              id: string;
+              item_type: string;
+              capabilities: {
+                type: string;
+                state: { instance: string; value: unknown };
+              }[];
+            };
+          }[];
+        };
+      }[];
+    }
     const puts: { state: { instance: string; value: unknown } }[] = [];
+    let textCommandBody: ScenarioBody | undefined;
     const client = new QuasarCloudClient({
       session: stubSession((method, url, body) => {
         if (method === "GET" && url.endsWith("/m/user/scenarios")) {
@@ -379,15 +566,11 @@ describe("QuasarCloudClient", () => {
           };
         }
         if (method === "PUT") {
-          const parsed = body as {
-            steps: {
-              parameters: {
-                items: { state: { instance: string; value: unknown } }[];
-              };
-            }[];
-          };
-          const state = parsed.steps[0]?.parameters.items[0]?.state;
+          const parsed = body as ScenarioBody;
+          const state =
+            parsed.steps[0]?.parameters.items[0]?.value.capabilities[0]?.state;
           if (state !== undefined) puts.push({ state });
+          textCommandBody ??= parsed;
         }
         return { status: "ok" };
       }),
@@ -398,6 +581,19 @@ describe("QuasarCloudClient", () => {
       instance: "text_action",
       value: "включи свет",
     });
+    expect(textCommandBody?.triggers[0]?.trigger.type).toBe(
+      "scenario.trigger.voice",
+    );
+    expect(textCommandBody?.triggers[0]?.trigger.value).toBe(
+      encodeSpeakerTrigger("q1"),
+    );
+    expect(textCommandBody?.steps[0]?.type).toBe("scenarios.steps.actions.v2");
+    const textItem = textCommandBody?.steps[0]?.parameters.items[0];
+    expect(textItem?.type).toBe("step.action.item.device");
+    expect(textItem?.value.item_type).toBe("device");
+    expect(textItem?.value.capabilities[0]?.type).toBe(
+      "devices.capabilities.quasar.server_action",
+    );
 
     await client.cloudPlayerAction("q1", "play");
     expect(puts.at(-1)?.state.value).toBe("продолжи");
@@ -428,9 +624,22 @@ describe("QuasarCloudClient", () => {
         }
         if (method === "PUT") {
           const parsed = body as {
-            steps: { parameters: { items: { state: { value: { text: string } } }[] } }[];
+            steps: {
+              parameters: {
+                items: {
+                  value: {
+                    capabilities: {
+                      state: { value: { text: string } };
+                    }[];
+                  };
+                }[];
+              };
+            }[];
           };
-          puts.push(parsed.steps[0]?.parameters.items[0]?.state.value.text ?? "");
+          puts.push(
+            parsed.steps[0]?.parameters.items[0]?.value.capabilities[0]?.state
+              .value.text ?? "",
+          );
         }
         return { status: "ok" };
       }),

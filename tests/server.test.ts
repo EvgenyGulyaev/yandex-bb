@@ -1068,10 +1068,16 @@ describe("Quasar-слой", () => {
     const states = puts.map((call) => {
       const body = JSON.parse(String(call.init?.body)) as {
         steps: {
-          parameters: { items: { state: { instance: string; value: unknown } }[] };
+          parameters: {
+            items: {
+              value: {
+                capabilities: { state: { instance: string; value: unknown } }[];
+              };
+            }[];
+          };
         }[];
       };
-      return body.steps[0]?.parameters.items[0]?.state;
+      return body.steps[0]?.parameters.items[0]?.value.capabilities[0]?.state;
     });
     expect(states).toEqual([
       { instance: "tts", value: { text: "Привет" } },
@@ -1102,9 +1108,17 @@ describe("Quasar-слой", () => {
     expect(result.ok).toBe(true);
     const puts = quasar.calls.filter((call) => call.init?.method === "PUT");
     const body = JSON.parse(String(puts.at(-1)?.init?.body)) as {
-      steps: { parameters: { items: { state: { value: unknown } }[] } }[];
+      steps: {
+        parameters: {
+          items: {
+            value: { capabilities: { state: { value: unknown } }[] };
+          }[];
+        };
+      }[];
     };
-    expect(body.steps[0]?.parameters.items[0]?.state.value).toBe("продолжи");
+    expect(
+      body.steps[0]?.parameters.items[0]?.value.capabilities[0]?.state.value,
+    ).toBe("продолжи");
   });
 
   it("panelHeartbeat запускает realtime и Glagol, dispose их закрывает", async () => {
@@ -1181,11 +1195,18 @@ describe("Quasar-слой", () => {
           const body = JSON.parse(String(call.init?.body)) as {
             steps: {
               parameters: {
-                items: { state: { instance: string; value: { text: string } } }[];
+                items: {
+                  value: {
+                    capabilities: {
+                      state: { instance: string; value: { text: string } };
+                    }[];
+                  };
+                }[];
               };
             }[];
           };
-          return body.steps[0]?.parameters.items[0]?.state.value.text;
+          return body.steps[0]?.parameters.items[0]?.value.capabilities[0]
+            ?.state.value.text;
         });
     expect(texts()).toEqual(["Тред Проверка завершён"]);
 
@@ -1298,11 +1319,19 @@ describe("CLI bb alice-smart-home", () => {
         const body = JSON.parse(String(call.init?.body)) as {
           steps: {
             parameters: {
-              items: { state: { value: { text?: string } | string } }[];
+              items: {
+                value: {
+                  capabilities: {
+                    state: { value: { text?: string } | string };
+                  }[];
+                };
+              }[];
             };
           }[];
         };
-        const value = body.steps[0]?.parameters.items[0]?.state.value;
+        const value =
+          body.steps[0]?.parameters.items[0]?.value.capabilities[0]?.state
+            .value;
         return typeof value === "string" ? value : (value?.text ?? "");
       });
   }

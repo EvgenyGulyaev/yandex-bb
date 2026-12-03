@@ -1,9 +1,15 @@
 import { QuasarHttpError, type QuasarSession } from "./session";
 
 const DEVICES_URL = "https://iot.quasar.yandex.ru/m/v3/user/devices";
+const DEVICE_CONFIG_URL = "https://iot.quasar.yandex.ru/m/user/devices";
 const SCENARIOS_URL = "https://iot.quasar.yandex.ru/m/user/scenarios";
 const SCENARIOS_V4_URL = "https://iot.quasar.yandex.ru/m/v4/user/scenarios";
 const MAX_TTS_LENGTH = 300;
+const SMART_SPEAKER_TYPE_PREFIX = "devices.types.smart_speaker";
+const TTS_PLACEHOLDER_CAPABILITY: Record<string, unknown> = {
+  type: "devices.capabilities.quasar",
+  state: { instance: "tts", value: { text: "пустышка" } },
+};
 
 const TRIGGER_SOURCE = "0123456789abcdef-";
 const TRIGGER_TARGET = "оеаинтсрвлкмдпуяы";
@@ -58,32 +64,84 @@ export class QuasarCloudClient {
     );
     const record = asRecord(payload) ?? {};
     const data = asRecord(record.data) ?? record;
-    const devices = asArray(data.devices);
     const speakers: QuasarSpeakerInfo[] = [];
     const onlineByDeviceId = new Map<string, boolean>();
+    const seenDeviceIds = new Set<string>();
 
-    for (const entry of devices) {
+    const addDevice = async (
+      entry: unknown,
+      fallbackHouseholdId: string | null,
+      roomByDeviceId: Map<string, string>,
+      fromHousehold: boolean,
+    ): Promise<void> => {
       const device = asRecord(entry);
-      if (device === null) continue;
-      const quasarInfo = asRecord(device.quasar_info);
-      const quasarId = asString(quasarInfo?.device_id);
-      const platform = asString(quasarInfo?.platform);
-      if (quasarId === null || platform === null) continue;
-      const id = asString(device.id) ?? quasarId;
-      const online = isOnline(device.state);
-      onlineByDeviceId.set(id, online);
+      if (device === null) return;
+      const rawId = asString(device.id);
+      if (rawId !== null) {
+        if (seenDeviceIds.has(rawId)) return;
+        seenDeviceIds.add(rawId);
+      }
+      const state = device.state;
+      const online = isOnline(state);
+      const explicit = asString(state)?.trim().toLowerCase();
+      if (
+        fromHousehold &&
+        rawId !== null &&
+        (explicit === "online" || explicit === "offline")
+      ) {
+        onlineByDeviceId.set(rawId, explicit === "online");
+      }
+
+      const info = await this.resolveQuasarInfo(device, rawId, signal);
+      if (info === null) return;
+      const id = rawId ?? info.quasarId;
+      if (!fromHousehold) onlineByDeviceId.set(id, online);
       speakers.push({
         id,
-        quasarId,
-        platform,
+        quasarId: info.quasarId,
+        platform: info.platform,
         name: asString(device.name) ?? id,
-        roomId: referenceId(device.room),
+        roomId:
+          referenceId(device.room) ??
+          asString(device.room_id) ??
+          roomByDeviceId.get(id) ??
+          null,
         householdId:
           referenceId(device.household) ??
           asString(device.household_id) ??
-          asString(device.householdId),
+          asString(device.householdId) ??
+          fallbackHouseholdId,
         online,
       });
+    };
+
+    for (const houseEntry of asArray(data.households)) {
+      const house = asRecord(houseEntry);
+      if (house === null) continue;
+      const houseId = asString(house.id);
+      const roomByDeviceId = new Map<string, string>();
+      for (const roomEntry of asArray(house.rooms)) {
+        const room = asRecord(roomEntry);
+        if (room === null) continue;
+        const roomId = asString(room.id);
+        if (roomId === null) continue;
+        for (const roomDevice of asArray(room.devices)) {
+          const deviceId =
+            asString(asRecord(roomDevice)?.id) ?? asString(roomDevice);
+          if (deviceId !== null) roomByDeviceId.set(deviceId, roomId);
+        }
+      }
+      const houseDevices = [
+        ...asArray(house.all),
+        ...asArray(house.unconfigured_devices),
+      ];
+      for (const entry of houseDevices) {
+        await addDevice(entry, houseId, roomByDeviceId, true);
+      }
+    }
+
+    for (const entry of asArray(data.devices)) {
+      await addDevice(entry, null, new Map(), false);
     }
 
     return {
@@ -91,6 +149,44 @@ export class QuasarCloudClient {
       updatesUrl: asString(data.updates_url) ?? asString(data.updatesUrl) ?? null,
       onlineByDeviceId,
     };
+  }
+
+  private async resolveQuasarInfo(
+    device: Record<string, unknown>,
+    id: string | null,
+    signal?: AbortSignal,
+  ): Promise<{ quasarId: string; platform: string } | null> {
+    const quasarInfo = asRecord(device.quasar_info);
+    const quasarId = asString(quasarInfo?.device_id);
+    const platform = asString(quasarInfo?.platform);
+    if (quasarId !== null && platform !== null) return { quasarId, platform };
+
+    const type = asString(device.type);
+    if (
+      id === null ||
+      type === null ||
+      !type.startsWith(SMART_SPEAKER_TYPE_PREFIX)
+    ) {
+      return null;
+    }
+
+    try {
+      const payload = await this.session.requestJson(
+        "GET",
+        `${DEVICE_CONFIG_URL}/${encodeURIComponent(id)}/configuration`,
+        undefined,
+        signal,
+      );
+      const record = asRecord(payload);
+      const data = asRecord(record?.data) ?? record;
+      const configInfo = asRecord(data?.quasar_info);
+      const configQuasarId = asString(configInfo?.device_id);
+      const configPlatform = asString(configInfo?.platform);
+      if (configQuasarId === null || configPlatform === null) return null;
+      return { quasarId: configQuasarId, platform: configPlatform };
+    } catch {
+      return null;
+    }
   }
 
   async ensureSpeakerScenario(
@@ -106,7 +202,10 @@ export class QuasarCloudClient {
     const scenarios = await this.listScenarios(signal);
     for (const scenario of scenarios) {
       const triggers = asArray(scenario.triggers);
-      const value = asString(asRecord(triggers[0])?.value);
+      const firstTrigger = asRecord(triggers[0]);
+      const value =
+        asString(firstTrigger?.value) ??
+        asString(asRecord(firstTrigger?.trigger)?.value);
       const id = asString(scenario.id);
       if (value === trigger && id !== null) {
         saveMap(deviceId, id);
@@ -117,7 +216,7 @@ export class QuasarCloudClient {
     const created = await this.session.requestJson(
       "POST",
       SCENARIOS_V4_URL,
-      buildScenario(deviceId, []),
+      buildScenario(deviceId, TTS_PLACEHOLDER_CAPABILITY),
       signal,
     );
     const scenarioId = scenarioIdOf(created);
@@ -217,7 +316,7 @@ export class QuasarCloudClient {
       await this.session.requestJson(
         "PUT",
         `${SCENARIOS_V4_URL}/${encodeURIComponent(scenarioId)}`,
-        buildScenario(deviceId, [item]),
+        buildScenario(deviceId, item),
         signal,
       );
     };
@@ -250,26 +349,37 @@ export class QuasarCloudClient {
 
 function buildScenario(
   deviceId: string,
-  items: Record<string, unknown>[],
+  capability: Record<string, unknown>,
 ): Record<string, unknown> {
   return {
     name: `BB ${deviceId.slice(0, 8)}`,
     icon: "home",
     triggers: [
       {
-        type: "scenario.trigger.voice",
-        value: encodeSpeakerTrigger(deviceId),
+        trigger: {
+          type: "scenario.trigger.voice",
+          value: encodeSpeakerTrigger(deviceId),
+        },
       },
     ],
-    steps:
-      items.length === 0
-        ? []
-        : [
+    steps: [
+      {
+        type: "scenarios.steps.actions.v2",
+        parameters: {
+          items: [
             {
-              type: "scenarios.steps.actions",
-              parameters: { items },
+              id: deviceId,
+              type: "step.action.item.device",
+              value: {
+                id: deviceId,
+                item_type: "device",
+                capabilities: [capability],
+              },
             },
           ],
+        },
+      },
+    ],
   };
 }
 
@@ -287,6 +397,7 @@ function scenarioIdOf(payload: unknown): string | null {
 }
 
 function isOnline(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
   if (typeof value === "boolean") return value;
   const state = asString(value)?.trim().toLowerCase();
   return state === "online" || state === "ok";
