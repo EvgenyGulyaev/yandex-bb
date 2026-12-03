@@ -4,6 +4,7 @@ const DEVICES_URL = "https://iot.quasar.yandex.ru/m/v3/user/devices";
 const DEVICE_CONFIG_URL = "https://iot.quasar.yandex.ru/m/user/devices";
 const SCENARIOS_URL = "https://iot.quasar.yandex.ru/m/user/scenarios";
 const SCENARIOS_V4_URL = "https://iot.quasar.yandex.ru/m/v4/user/scenarios";
+const SPEAKERS_ONLINE_STATS_URL = "https://quasar.yandex.ru/devices_online_stats";
 const MAX_TTS_LENGTH = 300;
 const SMART_SPEAKER_TYPE_PREFIX = "devices.types.smart_speaker";
 const TTS_PLACEHOLDER_CAPABILITY: Record<string, unknown> = {
@@ -167,11 +168,48 @@ export class QuasarCloudClient {
       await addDevice(entry, null, new Map(), false);
     }
 
+    if (speakers.length > 0) {
+      const onlineStats = await this.fetchSpeakersOnlineStats(signal);
+      if (onlineStats.size > 0) {
+        for (const speaker of speakers) {
+          const exact = onlineStats.get(speaker.quasarId);
+          if (exact !== undefined) speaker.online = exact;
+        }
+      }
+    }
+
     return {
       speakers,
       updatesUrl: asString(data.updates_url) ?? asString(data.updatesUrl) ?? null,
       onlineByDeviceId,
     };
+  }
+
+  async fetchSpeakersOnlineStats(
+    signal?: AbortSignal,
+  ): Promise<Map<string, boolean>> {
+    const onlineById = new Map<string, boolean>();
+    try {
+      const payload = await this.session.requestJson(
+        "GET",
+        SPEAKERS_ONLINE_STATS_URL,
+        undefined,
+        signal,
+      );
+      const record = asRecord(payload);
+      for (const entry of asArray(record?.items)) {
+        const item = asRecord(entry);
+        if (item === null) continue;
+        const id = asString(item.id);
+        const online = item.online;
+        if (id !== null && typeof online === "boolean") {
+          onlineById.set(id, online);
+        }
+      }
+    } catch {
+      return onlineById;
+    }
+    return onlineById;
   }
 
   private async resolveQuasarInfo(

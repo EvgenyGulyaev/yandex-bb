@@ -860,6 +860,33 @@ describe("stale-while-revalidate и персистентность online-сос
     expect(result.snapshot.devices[0]?.connectionState).toBe("offline");
   });
 
+  it("успешный deviceAction сразу переводит устройство из offline в online", async () => {
+    const { host } = await load({
+      settings: { oauthToken: TOKEN },
+      kv: {
+        "online-states": {
+          "dev-1": { state: "offline", checkedAt: Date.now() },
+        },
+      },
+    });
+
+    const before = (await host.harness.behavior.callRpc("getSnapshot", {})) as {
+      snapshot: SmartHomeSnapshot;
+    };
+    expect(before.snapshot.devices[0]?.connectionState).toBe("offline");
+
+    const action = (await host.harness.behavior.callRpc("deviceAction", {
+      deviceId: "dev-1",
+      actions: [{ kind: "on_off", on: true }],
+    })) as { ok: boolean };
+    expect(action.ok).toBe(true);
+
+    const after = (await host.harness.behavior.callRpc("getSnapshot", {})) as {
+      snapshot: SmartHomeSnapshot;
+    };
+    expect(after.snapshot.devices[0]?.connectionState).toBe("online");
+  });
+
   it("смена pollIntervalSec не сбрасывает кэш, а смена oauthToken сбрасывает", async () => {
     const { host } = await load({
       settings: { oauthToken: TOKEN },

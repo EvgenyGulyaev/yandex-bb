@@ -1436,8 +1436,10 @@ export function createPlugin(deps: PluginDeps = {}) {
         }
         try {
           const result = await activeProvider.executeDeviceAction(deviceId, actions);
-          if (
-            !result.ok &&
+          if (result.ok) {
+            rememberConnectionState(deviceId, "online");
+            persistOnlineStates();
+          } else if (
             /\b(?:DEVICE_UNREACHABLE|OFFLINE)\b/iu.test(result.error ?? "")
           ) {
             rememberConnectionState(deviceId, "offline");
@@ -1464,10 +1466,17 @@ export function createPlugin(deps: PluginDeps = {}) {
             deviceIds,
             actions,
           );
-          for (const deviceId of result.offlineDeviceIds ?? []) {
+          const offlineIds = new Set(result.offlineDeviceIds ?? []);
+          for (const deviceId of offlineIds) {
             rememberConnectionState(deviceId, "offline");
-            persistOnlineStates();
           }
+          if (result.ok) {
+            for (const deviceId of deviceIds) {
+              if (offlineIds.has(deviceId)) continue;
+              rememberConnectionState(deviceId, "online");
+            }
+          }
+          if (offlineIds.size > 0 || result.ok) persistOnlineStates();
           invalidateCache();
           publishStateChanged("batch-action");
           return result.ok

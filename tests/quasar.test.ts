@@ -258,6 +258,9 @@ describe("QuasarCloudClient", () => {
   it("выбирает Станции и updates URL", async () => {
     const client = new QuasarCloudClient({
       session: stubSession(async (method, url) => {
+        if (url === "https://quasar.yandex.ru/devices_online_stats") {
+          return { status: "ok", items: [] };
+        }
         expect(method).toBe("GET");
         expect(url).toContain("/m/v3/user/devices");
         return {
@@ -301,6 +304,9 @@ describe("QuasarCloudClient", () => {
     const client = new QuasarCloudClient({
       session: stubSession(async (method, url) => {
         calls.push(url);
+        if (url === "https://quasar.yandex.ru/devices_online_stats") {
+          return { status: "ok", items: [] };
+        }
         if (url.endsWith("/m/v3/user/devices")) {
           return {
             status: "ok",
@@ -411,6 +417,90 @@ describe("QuasarCloudClient", () => {
     expect(result.onlineByDeviceId.has("iot-station")).toBe(false);
     expect(calls.filter((url) => url.endsWith("/configuration"))).toEqual([
       "https://iot.quasar.yandex.ru/m/user/devices/iot-station-2/configuration",
+    ]);
+  });
+
+  it("подхватывает реальный online из devices_online_stats по quasarId", async () => {
+    const client = new QuasarCloudClient({
+      session: stubSession((method, url) => {
+        if (url === "https://quasar.yandex.ru/devices_online_stats") {
+          return {
+            status: "ok",
+            items: [
+              { id: "q1", online: true },
+              { id: "q2", online: false },
+            ],
+          };
+        }
+        expect(method).toBe("GET");
+        return {
+          status: "ok",
+          devices: [
+            {
+              id: "iot-1",
+              name: "Станция",
+              state: "offline",
+              quasar_info: { device_id: "q1", platform: "yandexstation" },
+            },
+            {
+              id: "iot-2",
+              name: "Мини",
+              state: "online",
+              quasar_info: { device_id: "q2", platform: "yandexstation_2" },
+            },
+            {
+              id: "iot-3",
+              name: "Макс",
+              state: "offline",
+              quasar_info: { device_id: "q3", platform: "yandexstation_2" },
+            },
+          ],
+        };
+      }),
+    });
+
+    const result = await client.fetchDevicesAndUpdatesUrl();
+    expect(
+      result.speakers.map((speaker) => [speaker.quasarId, speaker.online]),
+    ).toEqual([
+      ["q1", true],
+      ["q2", false],
+      ["q3", false],
+    ]);
+  });
+
+  it("мягко переживает ошибку devices_online_stats", async () => {
+    const client = new QuasarCloudClient({
+      session: stubSession((method, url) => {
+        if (url === "https://quasar.yandex.ru/devices_online_stats") {
+          throw new Error("stats unavailable");
+        }
+        return {
+          status: "ok",
+          devices: [
+            {
+              id: "iot-1",
+              name: "Станция",
+              state: "online",
+              quasar_info: { device_id: "q1", platform: "yandexstation" },
+            },
+            {
+              id: "iot-2",
+              name: "Мини",
+              state: "offline",
+              quasar_info: { device_id: "q2", platform: "yandexstation_2" },
+            },
+          ],
+        };
+      }),
+    });
+
+    const result = await client.fetchDevicesAndUpdatesUrl();
+    expect(
+      result.speakers.map((speaker) => [speaker.quasarId, speaker.online]),
+    ).toEqual([
+      ["q1", true],
+      ["q2", false],
     ]);
   });
 
