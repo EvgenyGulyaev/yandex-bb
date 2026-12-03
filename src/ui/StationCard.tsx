@@ -1,10 +1,10 @@
 import { useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, KeyboardEvent } from "react";
+import { experimental_VoiceInputTextarea as VoiceInputTextarea } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type { SmartHomeStation } from "../shared/schema";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { RangeControl } from "./RangeControl";
 
@@ -30,6 +30,7 @@ export function StationCard({
 }: StationCardProps) {
   const [pending, setPending] = useState(false);
   const [sending, setSending] = useState(false);
+  const [voiceActive, setVoiceActive] = useState(false);
   const [mode, setMode] = useState<"say" | "cmd">("say");
   const [text, setText] = useState("");
 
@@ -63,7 +64,7 @@ export function StationCard({
 
   const send = async (): Promise<void> => {
     const value = text.trim();
-    if (value === "" || sending) return;
+    if (value === "" || sending || voiceActive) return;
     setSending(true);
     try {
       const result =
@@ -89,6 +90,19 @@ export function StationCard({
 
   const onSubmit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
+    void send();
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (
+      event.key !== "Enter" ||
+      event.shiftKey ||
+      event.nativeEvent.isComposing
+    ) {
+      return;
+    }
+    event.preventDefault();
+    if (voiceActive || sending || text.trim() === "") return;
     void send();
   };
 
@@ -231,14 +245,20 @@ export function StationCard({
           </button>
         </div>
         <div className="flex items-center gap-1.5">
-          <Input
+          <VoiceInputTextarea
             value={text}
+            onValueChange={setText}
+            onVoiceInputActiveChange={setVoiceActive}
+            rows={2}
+            disabled={sending}
             placeholder={
-              mode === "say" ? "Озвучить на колонке…" : "Команда Алисе…"
+              mode === "say"
+                ? "Озвучить на колонке или надиктуйте…"
+                : "Команда Алисе или надиктуйте…"
             }
             aria-label="Текст для Станции"
-            className="h-8 text-xs"
-            onChange={(event) => setText(event.target.value)}
+            className="w-full min-h-[52px] resize-none rounded-xl border border-input bg-background px-2.5 py-1.5 text-xs placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+            onKeyDown={onKeyDown}
           />
           <Button
             type="submit"
@@ -249,7 +269,7 @@ export function StationCard({
             title={
               mode === "say" ? "Озвучить текст на Станции" : "Отправить команду Алисе"
             }
-            disabled={sending || text.trim() === ""}
+            disabled={sending || voiceActive || text.trim() === ""}
           >
             <Icon
               name={sending ? "Loader2" : "Send"}

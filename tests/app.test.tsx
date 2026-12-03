@@ -1035,6 +1035,34 @@ describe("панель «Умный дом»", () => {
     });
   });
 
+  it("отправляет текст по Enter и не отправляет по Shift+Enter", async () => {
+    const calls: Array<{ method: string; input: unknown }> = [];
+    renderDashboard({
+      quasarConfigured: true,
+      realtimeConnected: true,
+      stations: [station],
+      stationSay: (input) => {
+        calls.push({ method: "stationSay", input });
+        return { ok: true };
+      },
+    });
+
+    await screen.findByText("Станция на кухне");
+
+    const field = screen.getByLabelText("Текст для Станции");
+    fireEvent.change(field, { target: { value: "Привет" } });
+    fireEvent.keyDown(field, { key: "Enter", shiftKey: true });
+    expect(calls).toEqual([]);
+
+    fireEvent.keyDown(field, { key: "Enter" });
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        method: "stationSay",
+        input: { deviceId: "iot-station-1", text: "Привет" },
+      });
+    });
+  });
+
   it("показывает подсказки title на ключевых элементах управления", async () => {
     renderDashboard({
       quasarConfigured: true,
