@@ -79,12 +79,16 @@ async function load(options: {
   settings?: Record<string, string | number | boolean>;
   fetch?: ReturnType<typeof mockFetch>;
   probeOnlineStates?: boolean;
+  kv?: Record<string, unknown>;
 } = {}): Promise<{ host: FakePluginHost; calls: RecordedCall[] }> {
   const mock = options.fetch ?? mockFetch();
   const host = createFakePluginHost({
     pluginId: "alice-smart-home",
     ...(options.settings === undefined ? {} : { settings: options.settings }),
   });
+  for (const [key, value] of Object.entries(options.kv ?? {})) {
+    await host.bb.storage.kv.set(key, value);
+  }
   await createPlugin({
     fetchImpl: mock.fetchImpl,
     probeOnlineStates: options.probeOnlineStates ?? false,
@@ -547,7 +551,7 @@ describe("оффлайн-устройства и фоновый пробинг",
     ]);
 
     await waitUntil(() => deviceGetCalls(calls).length >= 2);
-    await sleep(60);
+    await sleep(120);
 
     const second = (await host.harness.behavior.callRpc("getSnapshot", {
       force: true,
@@ -557,15 +561,15 @@ describe("оффлайн-устройства и фоновый пробинг",
     );
     expect(states.get("dev-1")).toBe("online");
     expect(states.get("dev-2")).toBe("offline");
-    expect(deviceGetCalls(calls)).toHaveLength(2);
 
     const reasons = host.harness.inspection.realtimeSignals.map(
       (signal) => (signal.payload as { reason: string }).reason,
     );
     expect(reasons).toContain("online-probe");
 
-    await sleep(150);
-    expect(deviceGetCalls(calls)).toHaveLength(2);
+    await waitUntil(() => deviceGetCalls(calls).length >= 4);
+    await sleep(80);
+    expect(deviceGetCalls(calls)).toHaveLength(4);
   });
 
   it("останавливает пробинг на 429", async () => {
@@ -580,10 +584,10 @@ describe("оффлайн-устройства и фоновый пробинг",
     });
 
     await host.harness.behavior.callRpc("getSnapshot", { force: true });
-    await waitUntil(() => deviceGetCalls(calls).length >= 3);
-    await sleep(150);
+    await waitUntil(() => deviceGetCalls(calls).length >= 2);
+    await sleep(200);
 
-    expect(deviceGetCalls(calls)).toHaveLength(3);
+    expect(deviceGetCalls(calls)).toHaveLength(2);
     const reasons = host.harness.inspection.realtimeSignals.map(
       (signal) => (signal.payload as { reason: string }).reason,
     );
@@ -613,6 +617,170 @@ describe("оффлайн-устройства и фоновый пробинг",
       (signal) => (signal.payload as { reason: string }).reason,
     );
     expect(reasons).not.toContain("online-probe");
+  });
+});
+
+describe("stale-while-revalidate и персистентность online-состояний", () => {
+  it("протухший offline не сбрасывается в unknown", async () => {
+    const { host } = await load({
+      settings: { oauthToken: TOKEN },
+      kv: {
+        "online-states": {
+          "dev-1": { state: "offline", checkedAt: Date.now() - 11 * 60_000 },
+        },
+      },
+    });
+
+    const result = (await host.harness.behavior.callRpc("getSnapshot", {
+      force: true,
+    })) as { snapshot: SmartHomeSnapshot };
+    expect(result.snapshot.devices[0]?.connectionState).toBe("offline");
+  });
+
+  it("переживает перезагрузку плагина через KV", async () => {
+    const mock = mockFetch({
+      deviceState: () => ({ status: "ok", state: "offline" }),
+    });
+    const first = await load({
+      settings: { oauthToken: TOKEN },
+      fetch: mock,
+      probeOnlineStates: true,
+    });
+    await first.host.harness.behavior.callRpc("getSnapshot", { force: true });
+
+    let stored: unknown;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      stored = await first.host.bb.storage.kv.get("online-states");
+      if (stored !== undefined) break;
+      await sleep(10);
+    }
+    expect(stored).toMatchObject({
+      "dev-1": { state: "offline" },
+    });
+
+    const second = await load({
+      settings: { oauthToken: TOKEN },
+      kv: { "online-states": stored },
+    });
+    const result = (await second.host.harness.behavior.callRpc("getSnapshot", {
+      force: true,
+    })) as { snapshot: SmartHomeSnapshot };
+    expect(result.snapshot.devices[0]?.connectionState).toBe("offline");
+  });
+
+  it("смена pollIntervalSec не сбрасывает кэш, а смена oauthToken сбрасывает", async () => {
+    const { host } = await load({
+      settings: { oauthToken: TOKEN },
+      kv: {
+        "online-states": {
+          "dev-1": { state: "offline", checkedAt: Date.now() },
+        },
+      },
+    });
+
+    await host.harness.behavior.setSettings({ pollIntervalSec: 42 });
+    const afterPoll = (await host.harness.behavior.callRpc("getSnapshot", {
+      force: true,
+    })) as { snapshot: SmartHomeSnapshot };
+    expect(afterPoll.snapshot.devices[0]?.connectionState).toBe("offline");
+
+    await host.harness.behavior.setSettings({ oauthToken: "another-token" });
+    const afterToken = (await host.harness.behavior.callRpc("getSnapshot", {
+      force: true,
+    })) as { snapshot: SmartHomeSnapshot };
+    expect(afterToken.snapshot.devices[0]?.connectionState).toBe("unknown");
+  });
+});
+
+describe("экономия запросов при пробинге", () => {
+  it("пропускает хабы без capabilities и датчики при hideSensors", async () => {
+    const mock = mockFetch({
+      userInfo: {
+        status: "ok",
+        households: [],
+        rooms: [],
+        groups: [],
+        scenarios: [],
+        devices: [
+          {
+            id: "dev-managed",
+            name: "Лампа",
+            type: "devices.types.light",
+            capabilities: [
+              {
+                type: "devices.capabilities.on_off",
+                retrievable: true,
+                state: { instance: "on", value: true },
+              },
+            ],
+          },
+          { id: "dev-hub", name: "Хаб", type: "devices.types.hub", capabilities: [] },
+          {
+            id: "dev-sensor",
+            name: "Датчик",
+            type: "devices.types.sensor",
+            capabilities: [
+              {
+                type: "devices.capabilities.on_off",
+                retrievable: true,
+                state: { instance: "on", value: true },
+              },
+            ],
+          },
+        ],
+      },
+      deviceState: () => ({ status: "ok", state: "online" }),
+    });
+    const { host, calls } = await load({
+      settings: { oauthToken: TOKEN, hideSensors: true },
+      fetch: mock,
+      probeOnlineStates: true,
+    });
+
+    await host.harness.behavior.callRpc("getSnapshot", { force: true });
+    await waitUntil(() => deviceGetCalls(calls).length >= 1);
+    await sleep(300);
+
+    expect(deviceGetCalls(calls).map((call) => call.url)).toEqual([
+      "https://api.iot.yandex.net/v1.0/devices/dev-managed",
+    ]);
+  });
+
+  it("применяет свежие capabilities из ответа пробинга", async () => {
+    const mock = mockFetch({
+      userInfo: probePayload(["dev-1"]),
+      deviceState: () => ({
+        status: "ok",
+        state: "online",
+        capabilities: [
+          {
+            type: "devices.capabilities.on_off",
+            retrievable: true,
+            state: { instance: "on", value: true },
+          },
+        ],
+      }),
+    });
+    const { host, calls } = await load({
+      settings: { oauthToken: TOKEN },
+      fetch: mock,
+      probeOnlineStates: true,
+    });
+
+    await host.harness.behavior.callRpc("getSnapshot", { force: true });
+    await waitUntil(() => deviceGetCalls(calls).length >= 1);
+    await sleep(150);
+
+    const result = (await host.harness.behavior.callRpc("getSnapshot", {
+      force: true,
+    })) as { snapshot: SmartHomeSnapshot };
+    expect(result.snapshot.devices[0]?.connectionState).toBe("online");
+    expect(result.snapshot.devices[0]?.capabilities).toContainEqual({
+      kind: "on_off",
+      retrievable: true,
+      split: false,
+      on: true,
+    });
   });
 });
 

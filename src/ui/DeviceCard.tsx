@@ -41,10 +41,10 @@ export function DeviceCard({
     "Не удалось выполнить команду.",
   );
   const onOff = capabilityOf(capabilities, "on_off");
-  const isOn = onOff?.on === true;
-  const brightness = capabilityOf(capabilities, "brightness");
   const offline = isOfflineDevice(device);
-  const tone = deviceTone(device.category, isOn && !offline);
+  const isOn = !offline && onOff?.on === true;
+  const brightness = capabilityOf(capabilities, "brightness");
+  const tone = deviceTone(device.category, isOn);
   const visibleProperties = device.properties.filter((property) => property.value !== null);
   const extraControls = capabilities.some(
     (capability) => capability.kind !== "on_off" && capability.kind !== "brightness",
@@ -101,6 +101,15 @@ export function DeviceCard({
               </>
             ) : (
               <>
+                {onOff === undefined ? null : (
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "size-2 shrink-0 rounded-full",
+                      statusDotClasses(tone, isOn),
+                    )}
+                  />
+                )}
                 {color === null ? null : (
                   <span
                     aria-hidden
@@ -213,6 +222,20 @@ function iconToneClasses(tone: DeviceTone): string {
       return "bg-primary/15 text-primary";
     default:
       return "bg-muted/80 text-muted-foreground";
+  }
+}
+
+export function statusDotClasses(tone: DeviceTone, isOn: boolean): string {
+  if (!isOn) return "bg-muted-foreground/40";
+  switch (tone) {
+    case "amber":
+      return "bg-amber-500 shadow-[0_0_6px_2px_rgba(245,158,11,0.55)]";
+    case "emerald":
+      return "bg-emerald-500 shadow-[0_0_6px_2px_rgba(16,185,129,0.55)]";
+    case "primary":
+      return "bg-primary shadow-[0_0_6px_2px_rgba(59,130,246,0.55)]";
+    default:
+      return "bg-primary shadow-[0_0_6px_2px_rgba(59,130,246,0.55)]";
   }
 }
 

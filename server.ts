@@ -1,11 +1,13 @@
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
+  connectionStateSchema,
   favoritesSchema,
   smartHomeActionSchema,
   smartHomeSnapshotSchema,
   type ConnectionState,
   type Favorites,
+  type SmartHomeCapability,
   type SmartHomeSnapshot,
 } from "./src/shared/schema";
 import { OfficialYandexProvider } from "./src/provider/official-yandex";
@@ -89,10 +91,25 @@ export const rpcContract = defineRpcContract({
 
 export const STATE_CHANGED = "state-changed";
 export const FAVORITES_KEY = "favorites";
+export const ONLINE_STATES_KEY = "online-states";
 const SNAPSHOT_TTL_MS = 2_000;
-const ONLINE_CACHE_TTL_MS = 5 * 60_000;
-const PROBE_CONCURRENCY = 3;
-const PROBE_BATCH_DELAY_MS = 120;
+const ONLINE_CACHE_TTL_MS = 10 * 60_000;
+const PROBE_CONCURRENCY = 2;
+const PROBE_BATCH_DELAY_MS = 250;
+
+const onlineStateEntrySchema = z.object({
+  state: connectionStateSchema,
+  checkedAt: z.number(),
+});
+const onlineStatesSchema = z.record(z.string(), onlineStateEntrySchema);
+
+type OnlineStateEntry = z.infer<typeof onlineStateEntrySchema>;
+
+interface ProbeDetails {
+  capabilities: SmartHomeCapability[];
+  lastUpdated: number | null;
+  checkedAt: number;
+}
 
 export interface PluginDeps {
   fetchImpl?: typeof fetch;
@@ -157,10 +174,18 @@ export function createPlugin(deps: PluginDeps = {}) {
     let inflightController: AbortController | null = null;
 
     const probeOnlineStates = deps.probeOnlineStates !== false;
-    const deviceOnlineCache = new Map<
-      string,
-      { state: ConnectionState; checkedAt: number }
-    >();
+    const deviceOnlineCache = new Map<string, OnlineStateEntry>();
+    const deviceDetails = new Map<string, ProbeDetails>();
+
+    const storedStates = onlineStatesSchema.safeParse(
+      await bb.storage.kv.get<unknown>(ONLINE_STATES_KEY),
+    );
+    if (storedStates.success) {
+      for (const [deviceId, entry] of Object.entries(storedStates.data)) {
+        deviceOnlineCache.set(deviceId, entry);
+      }
+    }
+
     let probeController: AbortController | null = null;
     let probing = false;
 
@@ -169,34 +194,102 @@ export function createPlugin(deps: PluginDeps = {}) {
       cachedAt = 0;
     }
 
-    function cachedConnectionState(deviceId: string): ConnectionState | null {
+    function persistOnlineStates(): void {
+      const payload: Record<string, OnlineStateEntry> = {};
+      for (const [deviceId, entry] of deviceOnlineCache) {
+        payload[deviceId] = entry;
+      }
+      void bb.storage.kv.set(ONLINE_STATES_KEY, payload).catch(() => {});
+    }
+
+    function knownConnectionState(deviceId: string): ConnectionState | null {
       const cached = deviceOnlineCache.get(deviceId);
       if (cached === undefined) return null;
-      if (Date.now() - cached.checkedAt > ONLINE_CACHE_TTL_MS) {
-        deviceOnlineCache.delete(deviceId);
-        return null;
+      if (cached.state === "online" || cached.state === "offline") {
+        return cached.state;
       }
-      return cached.state;
+      return null;
+    }
+
+    function needsReprobe(deviceId: string): boolean {
+      const cached = deviceOnlineCache.get(deviceId);
+      if (cached === undefined || cached.state === "unknown") return true;
+      return Date.now() - cached.checkedAt > ONLINE_CACHE_TTL_MS;
     }
 
     function rememberConnectionState(deviceId: string, state: ConnectionState): void {
       deviceOnlineCache.set(deviceId, { state, checkedAt: Date.now() });
     }
 
+    function rememberDeviceDetails(
+      deviceId: string,
+      capabilities: SmartHomeCapability[],
+      lastUpdated: number | null,
+    ): boolean {
+      const existing = deviceDetails.get(deviceId);
+      if (
+        existing !== undefined &&
+        existing.lastUpdated === lastUpdated &&
+        JSON.stringify(existing.capabilities) === JSON.stringify(capabilities)
+      ) {
+        return false;
+      }
+      deviceDetails.set(deviceId, {
+        capabilities,
+        lastUpdated,
+        checkedAt: Date.now(),
+      });
+      return true;
+    }
+
     function applyOnlineCache(snapshot: SmartHomeSnapshot): SmartHomeSnapshot {
       let changed = false;
       const devices = snapshot.devices.map((device) => {
-        if (device.connectionState !== "unknown") return device;
-        const cached = cachedConnectionState(device.id);
-        if (cached === null) return device;
-        changed = true;
-        return { ...device, connectionState: cached };
+        let next = device;
+        const known = knownConnectionState(device.id);
+        const cached = deviceOnlineCache.get(device.id);
+        if (known !== null) {
+          const fresh =
+            cached !== undefined &&
+            Date.now() - cached.checkedAt <= ONLINE_CACHE_TTL_MS;
+          const trusted =
+            next.connectionState === "unknown" || fresh || known === "offline";
+          if (trusted && next.connectionState !== known) {
+            next = { ...next, connectionState: known };
+            changed = true;
+          }
+        }
+        const details = deviceDetails.get(device.id);
+        if (details !== undefined && details.capabilities.length > 0) {
+          const fresh =
+            details.lastUpdated === null ||
+            next.lastUpdated === null ||
+            details.lastUpdated >= next.lastUpdated;
+          if (
+            fresh &&
+            JSON.stringify(next.capabilities) !== JSON.stringify(details.capabilities)
+          ) {
+            next = {
+              ...next,
+              capabilities: details.capabilities,
+              lastUpdated: details.lastUpdated ?? next.lastUpdated,
+            };
+            changed = true;
+          }
+        }
+        return next;
       });
       return changed ? { ...snapshot, devices } : snapshot;
     }
 
     function clearOnlineCache(): void {
       deviceOnlineCache.clear();
+      deviceDetails.clear();
+    }
+
+    function probePriority(deviceId: string): number {
+      const cached = deviceOnlineCache.get(deviceId);
+      return cached === undefined || cached.state === "unknown" ? 0 : 1;
     }
 
     function abortProbe(): void {
@@ -210,22 +303,27 @@ export function createPlugin(deps: PluginDeps = {}) {
     function startProbe(
       activeProvider: SmartHomeProvider,
       snapshot: SmartHomeSnapshot,
+      hideSensors: boolean,
+      force: boolean,
     ): void {
       if (!probeOnlineStates || probing) return;
-      const getDeviceState = activeProvider.getDeviceState?.bind(activeProvider);
-      if (getDeviceState === undefined) return;
+      const getDetails = activeProvider.getDeviceDetails?.bind(activeProvider);
+      const getState = activeProvider.getDeviceState?.bind(activeProvider);
+      if (getDetails === undefined && getState === undefined) return;
 
-      const targets = snapshot.devices.filter(
-        (device) =>
-          device.connectionState === "unknown" &&
-          cachedConnectionState(device.id) === null,
-      );
+      const targets = snapshot.devices.filter((device) => {
+        if (device.capabilities.length === 0) return false;
+        if (hideSensors && isSensorType(device.type)) return false;
+        return force || needsReprobe(device.id);
+      });
       if (targets.length === 0) return;
 
       targets.sort(
-        (left, right) =>
-          Number(right.capabilities.length > 0) -
-          Number(left.capabilities.length > 0),
+        (left, right) => probePriority(left.id) - probePriority(right.id),
+      );
+
+      const snapshotStates = new Map(
+        snapshot.devices.map((device) => [device.id, device.connectionState]),
       );
 
       const controller = new AbortController();
@@ -242,10 +340,35 @@ export function createPlugin(deps: PluginDeps = {}) {
             batch.map(async (device) => {
               if (stopped || controller.signal.aborted) return;
               try {
-                const state = await getDeviceState(device.id, controller.signal);
-                if (controller.signal.aborted) return;
+                let state: ConnectionState;
+                if (getDetails !== undefined) {
+                  const details = await getDetails(device.id, controller.signal);
+                  if (controller.signal.aborted) return;
+                  state = details.connectionState;
+                  if (details.capabilities !== undefined) {
+                    if (
+                      rememberDeviceDetails(
+                        device.id,
+                        details.capabilities,
+                        details.lastUpdated ?? null,
+                      )
+                    ) {
+                      changed = true;
+                    }
+                  }
+                } else if (getState !== undefined) {
+                  state = await getState(device.id, controller.signal);
+                  if (controller.signal.aborted) return;
+                } else {
+                  return;
+                }
                 rememberConnectionState(device.id, state);
-                if (state !== "unknown") changed = true;
+                if (
+                  state !== "unknown" &&
+                  snapshotStates.get(device.id) !== state
+                ) {
+                  changed = true;
+                }
               } catch (cause) {
                 if (
                   controller.signal.aborted ||
@@ -259,18 +382,21 @@ export function createPlugin(deps: PluginDeps = {}) {
               }
             }),
           );
-          if (stopped) break;
+          if (stopped || controller.signal.aborted) break;
+          if (changed) {
+            if (cachedSnapshot !== null) {
+              cachedSnapshot = applyOnlineCache(cachedSnapshot);
+            }
+            persistOnlineStates();
+            publishStateChanged("online-probe");
+            changed = false;
+          }
           if (index + PROBE_CONCURRENCY < targets.length) {
             await probeDelay(PROBE_BATCH_DELAY_MS, controller.signal);
           }
         }
 
-        if (!controller.signal.aborted && changed) {
-          if (cachedSnapshot !== null) {
-            cachedSnapshot = applyOnlineCache(cachedSnapshot);
-          }
-          publishStateChanged("online-probe");
-        }
+        if (!controller.signal.aborted) persistOnlineStates();
         if (probeController === controller) probeController = null;
         probing = false;
       })();
@@ -316,10 +442,14 @@ export function createPlugin(deps: PluginDeps = {}) {
         : { deviceIds: [], groupIds: [], scenarioIds: [] };
     }
 
-    settings.onChange((next) => {
+    settings.onChange((next, previous) => {
+      const tokenChanged = next.oauthToken !== previous.oauthToken;
       settingsValues = next;
       abortProbe();
-      clearOnlineCache();
+      if (tokenChanged) {
+        clearOnlineCache();
+        void bb.storage.kv.set(ONLINE_STATES_KEY, {}).catch(() => {});
+      }
       invalidateCache();
       publishStateChanged("settings");
     });
@@ -359,7 +489,7 @@ export function createPlugin(deps: PluginDeps = {}) {
         }
         try {
           const snapshot = await loadSnapshot(activeProvider, force === true);
-          startProbe(activeProvider, snapshot);
+          startProbe(activeProvider, snapshot, current.hideSensors, force === true);
           return {
             configured: true,
             snapshot: applyOnlineCache(snapshot),
@@ -418,6 +548,7 @@ export function createPlugin(deps: PluginDeps = {}) {
             /\b(?:DEVICE_UNREACHABLE|OFFLINE)\b/iu.test(result.error ?? "")
           ) {
             rememberConnectionState(deviceId, "offline");
+            persistOnlineStates();
           }
           invalidateCache();
           publishStateChanged("device-action");
@@ -442,6 +573,7 @@ export function createPlugin(deps: PluginDeps = {}) {
           );
           for (const deviceId of result.offlineDeviceIds ?? []) {
             rememberConnectionState(deviceId, "offline");
+            persistOnlineStates();
           }
           invalidateCache();
           publishStateChanged("batch-action");
@@ -541,6 +673,10 @@ function probeDelay(ms: number, signal: AbortSignal): Promise<void> {
 function errorMessage(cause: unknown): string {
   const message = cause instanceof Error ? cause.message : String(cause);
   return sanitizeMessage(message);
+}
+
+function isSensorType(type: string): boolean {
+  return type === "devices.types.sensor" || type.startsWith("devices.types.sensor.");
 }
 
 function sanitizeMessage(message: string): string {

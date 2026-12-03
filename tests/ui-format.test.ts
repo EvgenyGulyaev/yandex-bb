@@ -57,7 +57,7 @@ describe("formatDeviceSummary", () => {
       formatDeviceSummary({
         capabilities: [
           { kind: "on_off", retrievable: true, split: false, on: true },
-          { kind: "brightness", retrievable: true, value: 75, min: 1, max: 100, precision: 1 },
+          { kind: "brightness", retrievable: true, value: 40, min: 1, max: 100, precision: 1 },
           {
             kind: "temperature_k",
             retrievable: true,
@@ -68,7 +68,7 @@ describe("formatDeviceSummary", () => {
         ],
         properties: [],
       }),
-    ).toBe("75% · 4000 K");
+    ).toBe("Вкл · 40% · 4000 K");
   });
 
   it("добавляет главное показание датчика", () => {
@@ -97,7 +97,35 @@ describe("formatDeviceSummary", () => {
         capabilities: [{ kind: "on_off", retrievable: true, split: false, on: true }],
         properties: [{ instance: "power", kind: "float", value: 42, unit: "watt" }],
       }),
-    ).toBe("Включено · 42 Вт");
+    ).toBe("Вкл · 42 Вт");
+  });
+
+  it("явно подписывает включение без дополнительных параметров", () => {
+    expect(
+      formatDeviceSummary({
+        capabilities: [{ kind: "on_off", retrievable: true, split: false, on: true }],
+        properties: [],
+      }),
+    ).toBe("Вкл");
+  });
+
+  it("помечает неизвестное состояние переключателя", () => {
+    expect(
+      formatDeviceSummary({
+        capabilities: [{ kind: "on_off", retrievable: true, split: false, on: null }],
+        properties: [],
+      }),
+    ).toBe("Состояние неизвестно");
+  });
+
+  it("показывает «Не в сети» даже при устаревшем on: true", () => {
+    expect(
+      formatDeviceSummary({
+        capabilities: [{ kind: "on_off", retrievable: true, split: false, on: true }],
+        properties: [],
+        connectionState: "offline",
+      }),
+    ).toBe("Не в сети");
   });
 });
 

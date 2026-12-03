@@ -343,6 +343,9 @@ describe("OfficialYandexProvider.getSnapshot", () => {
       devices: [
         { id: "dev-on", name: "Онлайн", type: "devices.types.light", state: "online" },
         { id: "dev-off", name: "Оффлайн", type: "devices.types.light", state: "offline" },
+        { id: "dev-not-found", name: "Не найден", type: "devices.types.light", state: "not_found" },
+        { id: "dev-unreachable", name: "Недоступен", type: "devices.types.light", state: "unreachable" },
+        { id: "dev-error", name: "Ошибка", type: "devices.types.light", state: "error" },
         { id: "dev-unknown", name: "Без состояния", type: "devices.types.light" },
       ],
     }));
@@ -350,6 +353,9 @@ describe("OfficialYandexProvider.getSnapshot", () => {
     const byId = new Map(snapshot.devices.map((device) => [device.id, device]));
     expect(byId.get("dev-on")?.connectionState).toBe("online");
     expect(byId.get("dev-off")?.connectionState).toBe("offline");
+    expect(byId.get("dev-not-found")?.connectionState).toBe("offline");
+    expect(byId.get("dev-unreachable")?.connectionState).toBe("offline");
+    expect(byId.get("dev-error")?.connectionState).toBe("offline");
     expect(byId.get("dev-unknown")?.connectionState).toBe("unknown");
   });
 });
@@ -659,5 +665,60 @@ describe("пакетные команды и состояние устройст
       expect((error as RateLimitError).isRateLimit).toBe(true);
       expect(String(error)).not.toContain(TOKEN);
     }
+  });
+
+  it("возвращает offline при 404 от /devices/:id", async () => {
+    const { fetchImpl } = makeFetch(() => new Response("{}", { status: 404 }));
+    const instance = provider(fetchImpl);
+    await expect(instance.getDeviceDetails("ghost")).resolves.toEqual({
+      connectionState: "offline",
+    });
+    await expect(instance.getDeviceState("ghost")).resolves.toBe("offline");
+  });
+
+  it("возвращает capabilities и lastUpdated из /devices/:id", async () => {
+    const { fetchImpl } = makeFetch(() => ({
+      status: "ok",
+      state: "online",
+      capabilities: [
+        {
+          type: "devices.capabilities.on_off",
+          retrievable: true,
+          state: { instance: "on", value: true, last_updated: 1700000001 },
+        },
+        {
+          type: "devices.capabilities.range",
+          retrievable: true,
+          parameters: { instance: "brightness", min: 1, max: 100, precision: 1 },
+          state: { instance: "brightness", value: 35 },
+        },
+      ],
+      properties: [],
+    }));
+    const details = await provider(fetchImpl).getDeviceDetails("dev-1");
+    expect(details.connectionState).toBe("online");
+    expect(details.capabilities).toEqual([
+      { kind: "on_off", retrievable: true, split: false, on: true },
+      { kind: "brightness", retrievable: true, value: 35, min: 1, max: 100, precision: 1 },
+    ]);
+    expect(details.lastUpdated).toBe(1700000001);
+  });
+
+  it("распознаёт not_found и unreachable как offline в /devices/:id", async () => {
+    const { fetchImpl } = makeFetch((call) => ({
+      status: "ok",
+      state: call.url.endsWith("not-found")
+        ? "not_found"
+        : call.url.endsWith("unreachable")
+          ? "unreachable"
+          : "online",
+    }));
+    const instance = provider(fetchImpl);
+    await expect(instance.getDeviceDetails("not-found")).resolves.toEqual({
+      connectionState: "offline",
+    });
+    await expect(instance.getDeviceDetails("unreachable")).resolves.toEqual({
+      connectionState: "offline",
+    });
   });
 });

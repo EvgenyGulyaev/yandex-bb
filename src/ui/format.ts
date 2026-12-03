@@ -159,17 +159,21 @@ function primaryProperty(properties: SmartHomeProperty[]): SmartHomeProperty | n
 }
 
 export function formatDeviceSummary(
-  device: Pick<SmartHomeDevice, "capabilities" | "properties">,
+  device: Pick<SmartHomeDevice, "capabilities" | "properties"> & {
+    connectionState?: SmartHomeDevice["connectionState"];
+  },
 ): string {
+  if (device.connectionState === "offline") return "Не в сети";
   const { capabilities } = device;
   const onOff = capabilityOf(capabilities, "on_off");
   if (onOff === undefined) {
     const property = primaryProperty(device.properties);
     return property === null ? "Без управления" : formatPropertyValue(property);
   }
+  if (onOff.on === null) return "Состояние неизвестно";
   if (onOff.on !== true) return "Выключено";
 
-  const parts: string[] = [];
+  const parts: string[] = ["Вкл"];
   const brightness = capabilityOf(capabilities, "brightness");
   if (brightness?.value !== null && brightness?.value !== undefined) {
     parts.push(`${Math.round(brightness.value)}%`);
@@ -178,7 +182,6 @@ export function formatDeviceSummary(
   if (temperature?.value !== null && temperature?.value !== undefined) {
     parts.push(`${Math.round(temperature.value)} K`);
   }
-  if (parts.length === 0) parts.push("Включено");
 
   const property = primaryProperty(device.properties);
   if (property !== null) parts.push(formatPropertyValue(property));

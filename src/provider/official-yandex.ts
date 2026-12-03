@@ -16,6 +16,7 @@ import type {
   ActionExecutionResult,
   BatchActionResult,
   ConnectionTestResult,
+  DeviceDetails,
   SmartHomeProvider,
 } from "./types";
 
@@ -28,6 +29,16 @@ export class RateLimitError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "RateLimitError";
+  }
+}
+
+class HttpStatusError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "HttpStatusError";
+    this.status = status;
   }
 }
 
@@ -63,9 +74,17 @@ function asBoolean(value: unknown): boolean | null {
   return typeof value === "boolean" ? value : null;
 }
 
-function connectionStateOf(value: unknown): ConnectionState {
+export function connectionStateOf(value: unknown): ConnectionState {
   const state = asString(value)?.trim().toLowerCase();
-  if (state === "online" || state === "offline") return state;
+  if (state === "online") return "online";
+  if (
+    state === "offline" ||
+    state === "not_found" ||
+    state === "unreachable" ||
+    state === "error"
+  ) {
+    return "offline";
+  }
   return "unknown";
 }
 
@@ -166,17 +185,50 @@ export class OfficialYandexProvider implements SmartHomeProvider {
     deviceId: string,
     signal?: AbortSignal,
   ): Promise<ConnectionState> {
-    const payload = await this.requestJson(
-      `/v1.0/devices/${encodeURIComponent(deviceId)}`,
-      { method: "GET" },
-      signal,
-    );
+    const details = await this.getDeviceDetails(deviceId, signal);
+    return details.connectionState;
+  }
+
+  async getDeviceDetails(
+    deviceId: string,
+    signal?: AbortSignal,
+  ): Promise<DeviceDetails> {
+    let payload: unknown;
+    try {
+      payload = await this.requestJson(
+        `/v1.0/devices/${encodeURIComponent(deviceId)}`,
+        { method: "GET" },
+        signal,
+      );
+    } catch (cause) {
+      if (cause instanceof HttpStatusError && cause.status === 404) {
+        return { connectionState: "offline" };
+      }
+      throw cause;
+    }
     const record = asRecord(payload);
     if (record === null) {
       throw new Error("Сервис Умного дома Яндекса вернул некорректный ответ.");
     }
-    const state = record.state ?? asRecord(record.payload)?.state;
-    return connectionStateOf(state);
+    const body = asRecord(record.payload);
+    const state = record.state ?? body?.state;
+    const rawCapabilities = record.capabilities ?? body?.capabilities;
+    const capabilityList = Array.isArray(rawCapabilities) ? rawCapabilities : null;
+    const rawProperties = asArray(record.properties ?? body?.properties);
+    const capabilities =
+      capabilityList === null ? undefined : normalizeCapabilities(capabilityList);
+    return {
+      connectionState: connectionStateOf(state),
+      ...(capabilities === undefined
+        ? {}
+        : {
+            capabilities,
+            lastUpdated:
+              capabilityList === null
+                ? null
+                : lastUpdatedOf(capabilityList, rawProperties),
+          }),
+    };
   }
 
   async runScenario(
@@ -246,7 +298,7 @@ export class OfficialYandexProvider implements SmartHomeProvider {
         if (response.status === 429) {
           throw new RateLimitError(describeHttpStatus(429));
         }
-        throw new Error(describeHttpStatus(response.status));
+        throw new HttpStatusError(response.status, describeHttpStatus(response.status));
       }
 
       try {

@@ -871,6 +871,27 @@ describe("панель «Умный дом»", () => {
     expect(await screen.findByText("Хаб")).toBeTruthy();
   });
 
+  it("не показывает оффлайн-лампу включённой при устаревшем on: true", async () => {
+    const offlineOn: SmartHomeSnapshot = {
+      ...snapshot,
+      groups: [],
+      devices: [
+        {
+          ...snapshot.devices[0]!,
+          connectionState: "offline",
+        },
+      ],
+    };
+    renderDashboard({ snapshot: offlineOn, hideOfflineDevices: false });
+
+    await screen.findByText("Люстра");
+    expect(screen.getByText("Не в сети")).toBeTruthy();
+    expect(screen.queryByText(/^Вкл/)).toBeNull();
+
+    const toggle = screen.getByRole("switch", { name: "Включить «Люстра»" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+  });
+
   it("показывает пустое состояние вкладки «Избранное»", async () => {
     renderDashboard();
     await screen.findByText("Розетка чайника");

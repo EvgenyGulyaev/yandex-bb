@@ -17,7 +17,7 @@ import {
   groupCapabilities,
   type DeviceTone,
 } from "./format";
-import { PowerToggle, StarButton } from "./DeviceCard";
+import { PowerToggle, StarButton, statusDotClasses } from "./DeviceCard";
 
 export function GroupCard({
   group,
@@ -48,7 +48,10 @@ export function GroupCard({
   );
   const capsule = isOn && brightness !== undefined;
   const showParams = extraControls || (brightness !== undefined && !capsule);
-  const summary = `Группа · ${group.deviceIds.length} устр.`;
+  const summary =
+    onOff === undefined
+      ? `Группа · ${group.deviceIds.length} устр.`
+      : `${isOn ? "Вкл" : "Выкл"} · Группа · ${group.deviceIds.length} устр.`;
 
   return (
     <div
@@ -84,11 +87,22 @@ export function GroupCard({
           <p className="truncate text-[13px] font-medium leading-tight" title={group.name}>
             {group.name}
           </p>
-          <p className="truncate text-[11px] text-muted-foreground">
-            {summary}
-            {!isOn && brightness?.value !== null && brightness?.value !== undefined
-              ? ` · ${Math.round(brightness.value)}%`
-              : ""}
+          <p className="flex min-w-0 items-center gap-1 truncate text-[11px] text-muted-foreground">
+            {onOff === undefined ? null : (
+              <span
+                aria-hidden
+                className={cn(
+                  "size-2 shrink-0 rounded-full",
+                  statusDotClasses(tone, isOn),
+                )}
+              />
+            )}
+            <span className="truncate">
+              {summary}
+              {!isOn && brightness?.value !== null && brightness?.value !== undefined
+                ? ` · ${Math.round(brightness.value)}%`
+                : ""}
+            </span>
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">

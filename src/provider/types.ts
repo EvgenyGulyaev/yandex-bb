@@ -2,6 +2,7 @@ import type {
   ConnectionState,
   ProviderFeatures,
   SmartHomeAction,
+  SmartHomeCapability,
   SmartHomeSnapshot,
 } from "../shared/schema";
 
@@ -21,6 +22,12 @@ export interface ConnectionTestResult {
   deviceCount?: number;
   scenarioCount?: number;
   error?: string;
+}
+
+export interface DeviceDetails {
+  connectionState: ConnectionState;
+  capabilities?: SmartHomeCapability[];
+  lastUpdated?: number | null;
 }
 
 export interface SmartHomeProvider {
@@ -45,4 +52,8 @@ export interface SmartHomeProvider {
   runScenario(scenarioId: string, signal?: AbortSignal): Promise<ActionExecutionResult>;
   testConnection(signal?: AbortSignal): Promise<ConnectionTestResult>;
   getDeviceState?(deviceId: string, signal?: AbortSignal): Promise<ConnectionState>;
+  getDeviceDetails?(
+    deviceId: string,
+    signal?: AbortSignal,
+  ): Promise<DeviceDetails>;
 }
