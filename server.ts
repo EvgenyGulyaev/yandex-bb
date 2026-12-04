@@ -26,6 +26,7 @@ import {
 import {
   MAX_ALICE_TTS_LENGTH,
   cleanMarkdownForSpeech,
+  cleanThreadTitle,
   formatThreadStatusSpeech,
   splitTextIntoSpeechChunks,
 } from "./src/quasar/speech-format";
@@ -39,10 +40,13 @@ import {
   aliceDialogRequestSchema,
   buildAliceResponse,
   extractDialogUserId,
+  formatThreadListForAlice,
   matchQuestionOption,
+  matchThreadByTarget,
   parseAliceIntent,
   parseApprovalDecision,
   type AliceIntent,
+  type SelectableDialogThread,
 } from "./src/quasar/alice-dialog";
 import { QuasarSession } from "./src/quasar/session";
 import {
@@ -504,6 +508,8 @@ export function createPlugin(deps: PluginDeps = {}) {
       lastSpokenText: null,
       updatedAt: 0,
     };
+    const dialogThreadTitles = new Map<string, string>();
+    const dialogLastSpokenByThread = new Map<string, string>();
     let lastSeenDialogUserId: string | null = null;
     const storedDialogContext = dialogContextSchema.safeParse(
       await bb.storage.kv.get<unknown>(DIALOG_CONTEXT_KEY),
@@ -516,26 +522,38 @@ export function createPlugin(deps: PluginDeps = {}) {
       await bb.storage.kv.set(DIALOG_CONTEXT_KEY, dialogContext).catch(() => {});
     }
 
+    function speakableThreadTitle(raw: string | null | undefined): string | null {
+      const title = cleanThreadTitle(raw ?? null);
+      return title === "" ? null : title;
+    }
+
     async function rememberDialogThread(input: {
       threadId: string;
       threadTitle?: string | null;
       lastSpokenText?: string | null;
     }): Promise<void> {
       const sameThread = dialogContext.threadId === input.threadId;
+      const title =
+        input.threadTitle !== undefined && input.threadTitle !== null
+          ? speakableThreadTitle(input.threadTitle)
+          : null;
+      if (title !== null) dialogThreadTitles.set(input.threadId, title);
+      if (
+        input.lastSpokenText !== undefined &&
+        input.lastSpokenText !== null &&
+        input.lastSpokenText.trim() !== ""
+      ) {
+        dialogLastSpokenByThread.set(input.threadId, input.lastSpokenText);
+      }
       dialogContext = {
         threadId: input.threadId,
-        threadTitle:
-          input.threadTitle !== undefined && input.threadTitle !== null
-            ? input.threadTitle
-            : sameThread
-              ? dialogContext.threadTitle
-              : null,
+        threadTitle: title ?? (sameThread ? dialogContext.threadTitle : null),
         lastSpokenText:
           input.lastSpokenText !== undefined && input.lastSpokenText !== null
             ? input.lastSpokenText
             : sameThread
               ? dialogContext.lastSpokenText
-              : null,
+              : (dialogLastSpokenByThread.get(input.threadId) ?? null),
         updatedAt: Date.now(),
       };
       await persistDialogContext();
@@ -556,15 +574,46 @@ export function createPlugin(deps: PluginDeps = {}) {
     async function refreshDialogThreadTitle(threadId: string): Promise<void> {
       try {
         const thread = await bb.sdk.threads.get({ threadId });
-        const title =
-          (thread.title ?? thread.titleFallback ?? "").trim() || null;
-        if (title !== null && dialogContext.threadId === threadId) {
-          dialogContext = { ...dialogContext, threadTitle: title };
-          await persistDialogContext();
+        const title = speakableThreadTitle(thread.title ?? thread.titleFallback);
+        if (title !== null) {
+          dialogThreadTitles.set(threadId, title);
+          if (dialogContext.threadId === threadId) {
+            dialogContext = { ...dialogContext, threadTitle: title };
+            await persistDialogContext();
+          }
         }
       } catch {
         // Название треда — необязательное уточнение.
       }
+    }
+
+    async function listSelectableDialogThreads(): Promise<SelectableDialogThread[]> {
+      const ids: string[] = [];
+      const activeId = dialogContext.threadId;
+      if (activeId !== null && activeId !== "") ids.push(activeId);
+      for (const [threadId, entry] of threadNotifyOverrides) {
+        if (entry.enabled) ids.push(threadId);
+      }
+      const unique: string[] = [];
+      for (const id of ids) {
+        if (!unique.includes(id)) unique.push(id);
+        if (unique.length >= 5) break;
+      }
+      const threads: SelectableDialogThread[] = [];
+      for (const id of unique) {
+        let title = dialogThreadTitles.get(id) ?? null;
+        if (title === null) {
+          try {
+            const thread = await bb.sdk.threads.get({ threadId: id });
+            title = speakableThreadTitle(thread.title ?? thread.titleFallback);
+          } catch {
+            title = null;
+          }
+          if (title !== null) dialogThreadTitles.set(id, title);
+        }
+        threads.push({ id, title: title ?? id });
+      }
+      return threads;
     }
 
     function dialogSettingsFrom(values: SettingsValues): DialogSettings {
@@ -1270,6 +1319,8 @@ export function createPlugin(deps: PluginDeps = {}) {
     bb.events.on("thread.deleted", async ({ thread }) => {
       const removed = threadNotifyOverrides.delete(thread.id);
       notifyCooldowns.delete(thread.id);
+      dialogThreadTitles.delete(thread.id);
+      dialogLastSpokenByThread.delete(thread.id);
       if (removed) {
         await persistThreadNotifyOverrides();
         publishStateChanged("thread-notify");
@@ -1727,6 +1778,24 @@ export function createPlugin(deps: PluginDeps = {}) {
             );
           case "repeat":
             return reply(dialogContext.lastSpokenText ?? "Последнего ответа ещё нет.");
+          case "list_threads": {
+            const threads = await listSelectableDialogThreads();
+            return reply(formatThreadListForAlice(threads, threadId), {
+              endSession: false,
+            });
+          }
+          case "switch_thread": {
+            const threads = await listSelectableDialogThreads();
+            const match = matchThreadByTarget(threads, intent.target);
+            if (match === null) {
+              return reply(
+                `Не нашла такой тред. ${formatThreadListForAlice(threads, threadId)}`,
+                { endSession: false },
+              );
+            }
+            await rememberDialogThread({ threadId: match.id, threadTitle: match.title });
+            return reply(`Переключила на тред ${match.title}.`, { endSession: false });
+          }
           case "stop": {
             if (threadId === null) return reply(noActiveThread);
             try {
@@ -2304,6 +2373,8 @@ export function createPlugin(deps: PluginDeps = {}) {
       leaseExpiresAt = 0;
       resetQuasarClients();
       notifyCooldowns.clear();
+      dialogThreadTitles.clear();
+      dialogLastSpokenByThread.clear();
       for (const controller of stationSpeechControllers.values()) {
         controller.abort();
       }

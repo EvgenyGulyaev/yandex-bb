@@ -3,7 +3,9 @@ import {
   aliceDialogRequestSchema,
   buildAliceResponse,
   extractDialogUserId,
+  formatThreadListForAlice,
   matchQuestionOption,
+  matchThreadByTarget,
   parseAliceIntent,
   parseApprovalDecision,
 } from "../src/quasar/alice-dialog";
@@ -44,6 +46,49 @@ describe("parseAliceIntent", () => {
 
   it("распознаёт стоп", () => {
     expect(parseAliceIntent(request("стоп"))).toEqual({ kind: "stop" });
+  });
+
+  it("распознаёт статус по слову «диалог»", () => {
+    expect(parseAliceIntent(request("какой диалог"))).toEqual({ kind: "status" });
+  });
+
+  it("распознаёт список тредов", () => {
+    expect(parseAliceIntent(request("список тредов"))).toEqual({
+      kind: "list_threads",
+    });
+    expect(parseAliceIntent(request("какие диалоги"))).toEqual({
+      kind: "list_threads",
+    });
+  });
+
+  it("распознаёт переключение по номеру и по названию", () => {
+    expect(parseAliceIntent(request("переключи на второй"))).toEqual({
+      kind: "switch_thread",
+      target: { kind: "index", index: 1 },
+    });
+    expect(parseAliceIntent(request("тред 1"))).toEqual({
+      kind: "switch_thread",
+      target: { kind: "index", index: 0 },
+    });
+    expect(parseAliceIntent(request("переключись на фронтенд"))).toEqual({
+      kind: "switch_thread",
+      target: { kind: "query", query: "фронтенд" },
+    });
+    expect(parseAliceIntent(request("открой тред 3"))).toEqual({
+      kind: "switch_thread",
+      target: { kind: "index", index: 2 },
+    });
+  });
+
+  it("не путает обычные фразы с переключением", () => {
+    expect(parseAliceIntent(request("открой файл index.ts"))).toEqual({
+      kind: "message",
+      text: "открой файл index.ts",
+    });
+    expect(parseAliceIntent(request("перейди к тестам"))).toEqual({
+      kind: "message",
+      text: "перейди к тестам",
+    });
   });
 
   it("обычную фразу отдаёт как message", () => {
@@ -93,6 +138,61 @@ describe("matchQuestionOption", () => {
 
   it("промах — null", () => {
     expect(matchQuestionOption("что-то другое", options)).toBeNull();
+  });
+});
+
+describe("matchThreadByTarget", () => {
+  const threads = [
+    { id: "thr-1", title: "Бэкенд" },
+    { id: "thr-2", title: "Фронтенд задачи" },
+    { id: "thr-3", title: "Тесты" },
+  ];
+
+  it("выбирает по индексу", () => {
+    expect(matchThreadByTarget(threads, { kind: "index", index: 1 })).toEqual(
+      threads[1],
+    );
+    expect(matchThreadByTarget(threads, { kind: "index", index: 9 })).toBeNull();
+  });
+
+  it("выбирает по подстроке названия", () => {
+    expect(
+      matchThreadByTarget(threads, { kind: "query", query: "фронтенд" }),
+    ).toEqual(threads[1]);
+    expect(matchThreadByTarget(threads, { kind: "query", query: "тест" })).toEqual(
+      threads[2],
+    );
+    expect(
+      matchThreadByTarget(threads, { kind: "query", query: "аналитика" }),
+    ).toBeNull();
+  });
+});
+
+describe("formatThreadListForAlice", () => {
+  it("сообщает об отсутствии тредов", () => {
+    expect(formatThreadListForAlice([], null)).toBe(
+      "Нет тредов с включённой Алисой. Включи Алису на нужном треде в БиБи.",
+    );
+  });
+
+  it("называет единственный тред", () => {
+    expect(
+      formatThreadListForAlice([{ id: "thr-1", title: "Тесты" }], "thr-1"),
+    ).toBe("Сейчас активен один тред: Тесты.");
+  });
+
+  it("нумерует несколько тредов и отмечает активный", () => {
+    expect(
+      formatThreadListForAlice(
+        [
+          { id: "thr-1", title: "Бэкенд" },
+          { id: "thr-2", title: "Фронтенд" },
+        ],
+        "thr-2",
+      ),
+    ).toBe(
+      "Доступные треды: 1 — Бэкенд; 2 — Фронтенд (активный). Скажи: переключи на второй.",
+    );
   });
 });
 

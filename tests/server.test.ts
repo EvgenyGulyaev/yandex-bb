@@ -2396,6 +2396,110 @@ describe("webhook Яндекс Диалогов", () => {
     ).toHaveProperty("lastSeenUserId", "yandex-user-7");
   });
 
+  it("перечисляет и переключает треды с включённой Алисой", async () => {
+    const quasar = mockQuasarFetch();
+    const send = (): { ok: boolean } => ({ ok: true });
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+      },
+      quasarFetch: quasar,
+      sdk: {
+        threads: {
+          send,
+          interactions: { list: () => [] },
+          get: ({ threadId }: { threadId: string }) =>
+            makeThreadResponse({ id: threadId }),
+        },
+      },
+    });
+    await host.harness.behavior.callRpc("setThreadNotify", {
+      threadId: "thr-2",
+      enabled: true,
+    });
+    await host.harness.behavior.callRpc("setThreadNotify", {
+      threadId: "thr-1",
+      enabled: true,
+    });
+
+    const listed = await sendDialog(
+      host,
+      dialogPayload({ command: "список тредов" }),
+    );
+    expect(listed.endSession).toBe(false);
+    expect(listed.text).toContain("1 — thr-1 (активный)");
+    expect(listed.text).toContain("2 — thr-2");
+    expect(listed.text).toContain("переключи на второй");
+
+    const switched = await sendDialog(
+      host,
+      dialogPayload({ command: "переключи на второй" }),
+    );
+    expect(switched).toEqual({
+      text: "Переключила на тред thr-2.",
+      endSession: false,
+    });
+    expect(
+      (await host.harness.behavior.callRpc("getDialogSettings")) as {
+        lastThreadId: string | null;
+      },
+    ).toHaveProperty("lastThreadId", "thr-2");
+
+    await sendDialog(host, dialogPayload({ command: "сделай тесты" }));
+    const sent = host.harness.inspection.sdk.callsTo("threads.send");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.[0]).toMatchObject({ threadId: "thr-2" });
+  });
+
+  it("переключает тред по названию и повторяет его последний ответ", async () => {
+    const quasar = mockQuasarFetch();
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+        notifyOnThreadIdle: true,
+        notifyScope: "all",
+      },
+      quasarFetch: quasar,
+      sdk: {
+        threads: {
+          send: () => ({ ok: true }),
+          interactions: { list: () => [] },
+          get: ({ threadId }: { threadId: string }) =>
+            makeThreadResponse({ id: threadId }),
+        },
+      },
+    });
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-back", title: "Бэкенд" }),
+      lastAssistantText: "Готово по бэкенду.",
+    });
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-front", title: "Фронтенд" }),
+      lastAssistantText: "Готово по фронтенду.",
+    });
+
+    const switched = await sendDialog(
+      host,
+      dialogPayload({ command: "переключи на фронтенд" }),
+    );
+    expect(switched).toEqual({
+      text: "Переключила на тред Фронтенд.",
+      endSession: false,
+    });
+    expect(
+      (await host.harness.behavior.callRpc("getDialogSettings")) as {
+        lastThreadId: string | null;
+      },
+    ).toHaveProperty("lastThreadId", "thr-front");
+
+    const repeat = await sendDialog(host, dialogPayload({ command: "повтори" }));
+    expect(repeat.text).toBe("Готово по фронтенду.");
+  });
+
   it("сохраняет настройки webhook и сообщает путь маршрута", async () => {
     const { host } = await load({ settings: { oauthToken: TOKEN } });
     const saved = (await host.harness.behavior.callRpc("setDialogSettings", {

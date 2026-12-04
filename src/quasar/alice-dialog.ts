@@ -46,6 +46,15 @@ export function extractDialogUserId(req: AliceDialogRequest): string {
   return (req.session.user?.user_id ?? req.session.user_id ?? "").trim();
 }
 
+export interface SelectableDialogThread {
+  id: string;
+  title: string;
+}
+
+export type ThreadSwitchTarget =
+  | { kind: "index"; index: number }
+  | { kind: "query"; query: string };
+
 export type AliceIntent =
   | { kind: "ping" }
   | { kind: "empty" }
@@ -53,6 +62,8 @@ export type AliceIntent =
   | { kind: "status" }
   | { kind: "repeat" }
   | { kind: "stop" }
+  | { kind: "list_threads" }
+  | { kind: "switch_thread"; target: ThreadSwitchTarget }
   | { kind: "message"; text: string };
 
 const EXIT_PHRASES = new Set([
@@ -69,8 +80,22 @@ const STATUS_PHRASES = new Set([
   "какой тред",
   "активный тред",
   "текущий тред",
+  "какой диалог",
+  "активный диалог",
+  "текущий диалог",
   "статус",
   "где я",
+]);
+
+const LIST_THREADS_PHRASES = new Set([
+  "список тредов",
+  "какие треды",
+  "мои треды",
+  "список диалогов",
+  "какие диалоги",
+  "мои диалоги",
+  "треды",
+  "диалоги",
 ]);
 
 const REPEAT_PHRASES = new Set([
@@ -117,6 +142,32 @@ const DENY_PHRASES = new Set([
   "не разрешаю",
 ]);
 
+const THREAD_ORDINALS: readonly (readonly string[])[] = [
+  ["1", "первый", "первое", "первую", "один"],
+  ["2", "второй", "второе", "вторую", "два"],
+  ["3", "третий", "третье", "третью", "три"],
+  [
+    "4",
+    "четвёртый",
+    "четвертый",
+    "четвёртое",
+    "четвертое",
+    "четвёртую",
+    "четвертую",
+    "четыре",
+  ],
+  ["5", "пятый", "пятое", "пятую", "пять"],
+  ["6"],
+  ["7"],
+  ["8"],
+  ["9"],
+  ["10"],
+];
+
+const SWITCH_VERB_PATTERN =
+  /^(переключи(?:сь)?|выбери|открой|перейди)(?:\s+на)?\s+(.+)$/u;
+const THREAD_NOUN_PATTERN = /^(?:тред|диалог)(?:\s+номер)?\s+(.+)$/u;
+
 const OPTION_ORDINALS: readonly (readonly string[])[] = [
   ["1", "первый", "первое"],
   ["2", "второй", "второе"],
@@ -133,6 +184,44 @@ function normalizePhrase(raw: string): string {
     .trim();
 }
 
+function threadOrdinalIndex(raw: string): number | null {
+  const normalized = normalizePhrase(raw);
+  if (normalized === "") return null;
+  const index = THREAD_ORDINALS.findIndex((words) => words.includes(normalized));
+  return index >= 0 ? index : null;
+}
+
+function targetFromArgument(
+  argument: string,
+  allowShortQuery: boolean,
+): ThreadSwitchTarget | null {
+  const trimmed = argument.trim();
+  if (trimmed === "") return null;
+  const index = threadOrdinalIndex(trimmed);
+  if (index !== null) return { kind: "index", index };
+  if (!allowShortQuery) return null;
+  if (trimmed.split(" ").length > 4) return null;
+  return { kind: "query", query: trimmed };
+}
+
+function parseSwitchTarget(normalized: string): ThreadSwitchTarget | null {
+  const verbMatch = SWITCH_VERB_PATTERN.exec(normalized);
+  if (verbMatch !== null) {
+    const verb = verbMatch[1] ?? "";
+    const rest = (verbMatch[2] ?? "").trim();
+    const nounMatch = THREAD_NOUN_PATTERN.exec(rest);
+    const argument = nounMatch !== null ? (nounMatch[1] ?? "") : rest;
+    // «переключи…» — свободная форма, остальные глаголы требуют явного «тред/диалог».
+    const allowShortQuery = verb.startsWith("переключи") || nounMatch !== null;
+    return targetFromArgument(argument, allowShortQuery);
+  }
+  const nounOnly = THREAD_NOUN_PATTERN.exec(normalized);
+  if (nounOnly !== null) {
+    return targetFromArgument(nounOnly[1] ?? "", true);
+  }
+  return null;
+}
+
 export function parseAliceIntent(req: AliceDialogRequest): AliceIntent {
   const command = req.request.command.trim();
   const original = req.request.original_utterance.trim();
@@ -143,7 +232,53 @@ export function parseAliceIntent(req: AliceDialogRequest): AliceIntent {
   if (STATUS_PHRASES.has(normalized)) return { kind: "status" };
   if (REPEAT_PHRASES.has(normalized)) return { kind: "repeat" };
   if (STOP_PHRASES.has(normalized)) return { kind: "stop" };
+  if (LIST_THREADS_PHRASES.has(normalized)) return { kind: "list_threads" };
+  const target = parseSwitchTarget(normalized);
+  if (target !== null) return { kind: "switch_thread", target };
   return { kind: "message", text: original !== "" ? original : command };
+}
+
+export function matchThreadByTarget(
+  threads: readonly SelectableDialogThread[],
+  target: ThreadSwitchTarget,
+): SelectableDialogThread | null {
+  if (target.kind === "index") return threads[target.index] ?? null;
+  const query = normalizePhrase(target.query);
+  if (query === "") return null;
+  const exact = threads.find((thread) => normalizePhrase(thread.title) === query);
+  if (exact !== undefined) return exact;
+  const substring = threads.find((thread) =>
+    normalizePhrase(thread.title).includes(query),
+  );
+  if (substring !== undefined) return substring;
+  if (query.length < 3) return null;
+  const byWord = threads.find((thread) =>
+    normalizePhrase(thread.title)
+      .split(" ")
+      .some((word) => word.startsWith(query)),
+  );
+  return byWord ?? null;
+}
+
+export function formatThreadListForAlice(
+  threads: readonly SelectableDialogThread[],
+  activeThreadId: string | null,
+): string {
+  if (threads.length === 0) {
+    return "Нет тредов с включённой Алисой. Включи Алису на нужном треде в БиБи.";
+  }
+  const first = threads[0];
+  if (threads.length === 1 && first !== undefined) {
+    return `Сейчас активен один тред: ${first.title}.`;
+  }
+  const list = threads
+    .slice(0, 5)
+    .map(
+      (thread, index) =>
+        `${index + 1} — ${thread.title}${thread.id === activeThreadId ? " (активный)" : ""}`,
+    )
+    .join("; ");
+  return `Доступные треды: ${list}. Скажи: переключи на второй.`;
 }
 
 export function parseApprovalDecision(
