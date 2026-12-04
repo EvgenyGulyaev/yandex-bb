@@ -236,11 +236,17 @@ async function load(options: {
   >;
   llmFetch?: typeof fetch;
   quasarDelay?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  sdk?: Parameters<typeof createFakePluginHost>[0] extends infer O
+    ? O extends { sdk?: infer S }
+      ? S
+      : never
+    : never;
 } = {}): Promise<{ host: FakePluginHost; calls: RecordedCall[] }> {
   const mock = options.fetch ?? mockFetch();
   const host = createFakePluginHost({
     pluginId: "alice-smart-home",
     ...(options.settings === undefined ? {} : { settings: options.settings }),
+    ...(options.sdk === undefined ? {} : { sdk: options.sdk }),
   });
   for (const [key, value] of Object.entries(options.kv ?? {})) {
     await host.bb.storage.kv.set(key, value);
@@ -1774,7 +1780,7 @@ describe("голосовые уведомления тредов", () => {
     });
 
     expect(await host.bb.storage.kv.get(THREAD_NOTIFY_KEY)).toEqual({});
-    expect(host.harness.inspection.realtimeSignals.at(-1)).toEqual({
+    expect(host.harness.inspection.realtimeSignals).toContainEqual({
       channel: "state-changed",
       payload: { reason: "thread-notify" },
     });
@@ -2076,5 +2082,341 @@ describe("жизненный цикл и контракт", () => {
     });
     expect(scan.violations).toEqual([]);
     expect(scan.privateDependencies).toEqual([]);
+  });
+});
+
+function dialogPayload(options: {
+  command?: string;
+  original?: string;
+  isNew?: boolean;
+  userId?: string | null;
+  skillId?: string;
+} = {}): Record<string, unknown> {
+  const command = options.command ?? "";
+  const session: Record<string, unknown> = {
+    new: options.isNew ?? false,
+    session_id: "session-1",
+    skill_id: options.skillId ?? "skill-1",
+  };
+  if (options.userId !== null) {
+    session.user = { user_id: options.userId ?? "yandex-user-1" };
+  }
+  return {
+    version: "1.0",
+    session,
+    request: {
+      command,
+      original_utterance: options.original ?? command,
+      type: "SimpleUtterance",
+    },
+  };
+}
+
+async function sendDialog(
+  host: FakePluginHost,
+  body: Record<string, unknown>,
+): Promise<{
+  text: string;
+  endSession: boolean;
+}> {
+  const response = await host.harness.behavior.fetchHttp("POST", "alice-dialog", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const parsed = (await response.json()) as {
+    response: { text: string; end_session: boolean };
+    version: string;
+  };
+  return { text: parsed.response.text, endSession: parsed.response.end_session };
+}
+
+describe("webhook Яндекс Диалогов", () => {
+  it("отвечает pong на ping без вызовов bb.sdk", async () => {
+    const { host } = await load({ settings: { oauthToken: TOKEN } });
+    const reply = await sendDialog(host, dialogPayload({ command: "ping" }));
+    expect(reply).toEqual({ text: "pong", endSession: true });
+    expect(host.harness.inspection.sdk.calls).toHaveLength(0);
+  });
+
+  it("отклоняет запрос при отключённом приёме команд", async () => {
+    const { host } = await load({
+      settings: { oauthToken: TOKEN, dialogEnabled: false },
+    });
+    const reply = await sendDialog(host, dialogPayload({ command: "привет" }));
+    expect(reply.text).toBe("Приём голосовых команд отключён в настройках БиБи.");
+    expect(reply.endSession).toBe(true);
+    expect(host.harness.inspection.sdk.calls).toHaveLength(0);
+  });
+
+  it("отклоняет чужой skill_id и чужой user_id", async () => {
+    const wrongSkill = await load({
+      settings: { oauthToken: TOKEN, dialogSkillId: "allowed-skill" },
+    });
+    expect(
+      (
+        await sendDialog(
+          wrongSkill.host,
+          dialogPayload({ command: "привет", skillId: "other-skill" }),
+        )
+      ).text,
+    ).toBe("Этот навык не разрешён в настройках БиБи.");
+    expect(wrongSkill.host.harness.inspection.sdk.callsTo("threads.send")).toEqual(
+      [],
+    );
+
+    const wrongUser = await load({
+      settings: { oauthToken: TOKEN, dialogAllowedUserId: "someone-else" },
+    });
+    expect(
+      (
+        await sendDialog(
+          wrongUser.host,
+          dialogPayload({ command: "привет", userId: "yandex-user-1" }),
+        )
+      ).text,
+    ).toBe("Доступ запрещён для этого аккаунта Яндекса.");
+    expect(wrongUser.host.harness.inspection.sdk.callsTo("threads.send")).toEqual([]);
+  });
+
+  it("здоровается названием последнего озвученного треда", async () => {
+    const quasar = mockQuasarFetch();
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+        notifyOnThreadIdle: true,
+        notifyScope: "all",
+      },
+      quasarFetch: quasar,
+    });
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-dialog", title: "Вечер" }),
+      lastAssistantText: null,
+    });
+
+    const reply = await sendDialog(host, dialogPayload({ isNew: true }));
+    expect(reply).toEqual({
+      text: "Активный тред: Вечер. Диктуй команду.",
+      endSession: false,
+    });
+
+    expect(
+      (await sendDialog(host, dialogPayload({ command: "какой тред" }))).text,
+    ).toBe("Активный тред: Вечер.");
+    expect(
+      (await sendDialog(host, dialogPayload({ command: "повтори" }))).text,
+    ).toBe("Тред Вечер завершён");
+  });
+
+  it("останавливает активный тред по команде «стоп»", async () => {
+    const quasar = mockQuasarFetch();
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+        notifyOnThreadIdle: true,
+        notifyScope: "all",
+      },
+      quasarFetch: quasar,
+      sdk: { threads: { stop: () => ({ ok: true, status: "stopping" }) } },
+    });
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-stop", title: "Работа" }),
+      lastAssistantText: null,
+    });
+
+    const reply = await sendDialog(host, dialogPayload({ command: "стоп" }));
+    expect(reply.text).toBe("Остановила тред Работа.");
+    expect(host.harness.inspection.sdk.callsTo("threads.stop")).toEqual([
+      [{ threadId: "thr-stop" }],
+    ]);
+  });
+
+  it("отправляет фразу в тред и закрывает разовую сессию", async () => {
+    const quasar = mockQuasarFetch();
+    const send = (): { ok: boolean } => ({ ok: true });
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+        notifyOnThreadIdle: true,
+        notifyScope: "all",
+      },
+      quasarFetch: quasar,
+      sdk: {
+        threads: {
+          send,
+          interactions: { list: () => [] },
+        },
+      },
+    });
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-send", title: "Тесты" }),
+      lastAssistantText: null,
+    });
+
+    const once = await sendDialog(
+      host,
+      dialogPayload({ command: "да, продолжай и сделай тесты", isNew: true }),
+    );
+    expect(once).toEqual({ text: "Отправила в тред Тесты.", endSession: true });
+    expect(host.harness.inspection.sdk.callsTo("threads.send")).toEqual([
+      [
+        {
+          threadId: "thr-send",
+          input: [
+            { type: "text", text: "да, продолжай и сделай тесты", mentions: [] },
+          ],
+          mode: "queue-if-active",
+        },
+      ],
+    ]);
+
+    const open = await sendDialog(
+      host,
+      dialogPayload({ command: "и ещё тесты", isNew: false }),
+    );
+    expect(open.endSession).toBe(false);
+    expect(host.harness.inspection.sdk.callsTo("threads.send")).toHaveLength(2);
+  });
+
+  it("резолвит pending approval по «да» и «нет»", async () => {
+    const quasar = mockQuasarFetch();
+    const resolve = (): { status: string } => ({ status: "resolved" });
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+        notifyOnThreadIdle: true,
+        notifyScope: "all",
+      },
+      quasarFetch: quasar,
+      sdk: {
+        threads: {
+          send: () => ({ ok: true }),
+          interactions: {
+            list: () => [
+              {
+                id: "int-1",
+                status: "pending",
+                payload: { kind: "approval", availableDecisions: ["allow_once"] },
+              },
+            ],
+            resolve,
+          },
+        },
+      },
+    });
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-approve", title: "Разрешение" }),
+      lastAssistantText: null,
+    });
+
+    expect((await sendDialog(host, dialogPayload({ command: "да" }))).text).toBe(
+      "Подтвердила запрос в треде.",
+    );
+    expect((await sendDialog(host, dialogPayload({ command: "нет" }))).text).toBe(
+      "Отклонила запрос в треде.",
+    );
+    expect(host.harness.inspection.sdk.callsTo("threads.interactions.resolve")).toEqual([
+      [
+        {
+          threadId: "thr-approve",
+          interactionId: "int-1",
+          resolution: { decision: "allow_once", grantedPermissions: null },
+        },
+      ],
+      [
+        {
+          threadId: "thr-approve",
+          interactionId: "int-1",
+          resolution: { decision: "deny" },
+        },
+      ],
+    ]);
+    expect(host.harness.inspection.sdk.callsTo("threads.send")).toEqual([]);
+  });
+
+  it("очищает активный тред при его удалении", async () => {
+    const quasar = mockQuasarFetch();
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+        notifyOnThreadIdle: true,
+        notifyScope: "all",
+      },
+      quasarFetch: quasar,
+    });
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-gone", title: "Пропащий" }),
+      lastAssistantText: null,
+    });
+    expect(
+      (await host.harness.behavior.callRpc("getDialogSettings")) as {
+        lastThreadId: string | null;
+      },
+    ).toHaveProperty("lastThreadId", "thr-gone");
+
+    await host.harness.behavior.emitThreadEvent("thread.deleted", {
+      thread: makeThreadResponse({ id: "thr-gone" }),
+    });
+
+    expect(
+      (await host.harness.behavior.callRpc("getDialogSettings")) as {
+        lastThreadId: string | null;
+        lastThreadTitle: string | null;
+      },
+    ).toMatchObject({ lastThreadId: null, lastThreadTitle: null });
+    expect(
+      (await sendDialog(host, dialogPayload({ command: "статус" }))).text,
+    ).toBe("Активный тред не выбран. Включи Алису на нужном треде в БиБи.");
+  });
+
+  it("запоминает последний user_id Яндекса", async () => {
+    const { host } = await load({ settings: { oauthToken: TOKEN } });
+    expect(
+      (await host.harness.behavior.callRpc("getDialogSettings")) as {
+        lastSeenUserId: string | null;
+      },
+    ).toHaveProperty("lastSeenUserId", null);
+
+    await sendDialog(host, dialogPayload({ command: "статус", userId: "yandex-user-7" }));
+
+    expect(
+      (await host.harness.behavior.callRpc("getDialogSettings")) as {
+        lastSeenUserId: string | null;
+      },
+    ).toHaveProperty("lastSeenUserId", "yandex-user-7");
+  });
+
+  it("сохраняет настройки webhook и сообщает путь маршрута", async () => {
+    const { host } = await load({ settings: { oauthToken: TOKEN } });
+    const saved = (await host.harness.behavior.callRpc("setDialogSettings", {
+      enabled: false,
+      allowedUserId: "yandex-user-9",
+      skillId: "skill-9",
+    })) as { ok: boolean; dialog: { webhookPath: string } };
+    expect(saved.ok).toBe(true);
+    expect(saved.dialog.webhookPath).toBe(
+      "/api/v1/plugins/alice-smart-home/http/alice-dialog",
+    );
+    expect(
+      (await host.harness.behavior.callRpc("getDialogSettings")) as {
+        enabled: boolean;
+        allowedUserId: string;
+        skillId: string;
+      },
+    ).toMatchObject({
+      enabled: false,
+      allowedUserId: "yandex-user-9",
+      skillId: "skill-9",
+    });
   });
 });

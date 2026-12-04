@@ -2,6 +2,7 @@ import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
   connectionStateSchema,
+  dialogSettingsSchema,
   favoritesSchema,
   notifyReplyModeSchema,
   notifyScopeSchema,
@@ -12,6 +13,7 @@ import {
   threadNotifyStateSchema,
   threadNotifyStationSchema,
   type ConnectionState,
+  type DialogSettings,
   type Favorites,
   type NotifyReplyMode,
   type NotifySettings,
@@ -33,6 +35,15 @@ import {
   connectionStateOf,
 } from "./src/provider/official-yandex";
 import type { SmartHomeProvider } from "./src/provider/types";
+import {
+  aliceDialogRequestSchema,
+  buildAliceResponse,
+  extractDialogUserId,
+  matchQuestionOption,
+  parseAliceIntent,
+  parseApprovalDecision,
+  type AliceIntent,
+} from "./src/quasar/alice-dialog";
 import { QuasarSession } from "./src/quasar/session";
 import {
   QuasarCloudClient,
@@ -241,12 +252,28 @@ export const rpcContract = defineRpcContract({
       .strict(),
     output: z.object({ favorites: favoritesSchema }),
   },
+  getDialogSettings: {
+    input: z.null(),
+    output: dialogSettingsSchema,
+  },
+  setDialogSettings: {
+    input: z
+      .object({
+        enabled: z.boolean().optional(),
+        allowedUserId: z.string().max(128).optional(),
+        skillId: z.string().max(128).optional(),
+      })
+      .strict(),
+    output: z.object({ ok: z.boolean(), dialog: dialogSettingsSchema }),
+  },
 });
 
 export const STATE_CHANGED = "state-changed";
 export const FAVORITES_KEY = "favorites";
 export const ONLINE_STATES_KEY = "online-states";
 export const THREAD_NOTIFY_KEY = "thread-notify";
+export const DIALOG_CONTEXT_KEY = "dialog-context";
+export const DIALOG_WEBHOOK_PATH = "/api/v1/plugins/alice-smart-home/http/alice-dialog";
 const SNAPSHOT_TTL_MS = 2_000;
 const ONLINE_CACHE_TTL_MS = 10 * 60_000;
 const PROBE_CONCURRENCY = 2;
@@ -264,6 +291,13 @@ const threadNotifyOverridesSchema = z.record(
 
 type OnlineStateEntry = z.infer<typeof onlineStateEntrySchema>;
 type ThreadNotifyOverride = z.infer<typeof threadNotifyOverridesSchema>[string];
+const dialogContextSchema = z.object({
+  threadId: z.string().nullable(),
+  threadTitle: z.string().nullable(),
+  lastSpokenText: z.string().nullable(),
+  updatedAt: z.number(),
+});
+type DialogContext = z.infer<typeof dialogContextSchema>;
 
 interface ProbeDetails {
   capabilities: SmartHomeCapability[];
@@ -393,6 +427,21 @@ export function createPlugin(deps: PluginDeps = {}) {
         label: "LLM API-ключ для выжимки (опционально)",
         secret: true,
       },
+      dialogEnabled: {
+        type: "boolean",
+        label: "Принимать голосовые команды от Алисы (Webhook)",
+        default: true,
+      },
+      dialogAllowedUserId: {
+        type: "string",
+        label: "Разрешённый user_id Яндекса (Яндекс Диалоги)",
+        default: "",
+      },
+      dialogSkillId: {
+        type: "string",
+        label: "ID навыка Яндекс Диалогов (опционально)",
+        default: "",
+      },
     });
 
     let settingsValues = await settings.get();
@@ -447,6 +496,93 @@ export function createPlugin(deps: PluginDeps = {}) {
         payload[threadId] = entry;
       }
       await bb.storage.kv.set(THREAD_NOTIFY_KEY, payload).catch(() => {});
+    }
+
+    let dialogContext: DialogContext = {
+      threadId: null,
+      threadTitle: null,
+      lastSpokenText: null,
+      updatedAt: 0,
+    };
+    let lastSeenDialogUserId: string | null = null;
+    const storedDialogContext = dialogContextSchema.safeParse(
+      await bb.storage.kv.get<unknown>(DIALOG_CONTEXT_KEY),
+    );
+    if (storedDialogContext.success) {
+      dialogContext = storedDialogContext.data;
+    }
+
+    async function persistDialogContext(): Promise<void> {
+      await bb.storage.kv.set(DIALOG_CONTEXT_KEY, dialogContext).catch(() => {});
+    }
+
+    async function rememberDialogThread(input: {
+      threadId: string;
+      threadTitle?: string | null;
+      lastSpokenText?: string | null;
+    }): Promise<void> {
+      const sameThread = dialogContext.threadId === input.threadId;
+      dialogContext = {
+        threadId: input.threadId,
+        threadTitle:
+          input.threadTitle !== undefined && input.threadTitle !== null
+            ? input.threadTitle
+            : sameThread
+              ? dialogContext.threadTitle
+              : null,
+        lastSpokenText:
+          input.lastSpokenText !== undefined && input.lastSpokenText !== null
+            ? input.lastSpokenText
+            : sameThread
+              ? dialogContext.lastSpokenText
+              : null,
+        updatedAt: Date.now(),
+      };
+      await persistDialogContext();
+      publishStateChanged("dialog-context");
+    }
+
+    async function clearDialogThread(): Promise<void> {
+      dialogContext = {
+        threadId: null,
+        threadTitle: null,
+        lastSpokenText: null,
+        updatedAt: Date.now(),
+      };
+      await persistDialogContext();
+      publishStateChanged("dialog-context");
+    }
+
+    async function refreshDialogThreadTitle(threadId: string): Promise<void> {
+      try {
+        const thread = await bb.sdk.threads.get({ threadId });
+        const title =
+          (thread.title ?? thread.titleFallback ?? "").trim() || null;
+        if (title !== null && dialogContext.threadId === threadId) {
+          dialogContext = { ...dialogContext, threadTitle: title };
+          await persistDialogContext();
+        }
+      } catch {
+        // Название треда — необязательное уточнение.
+      }
+    }
+
+    function dialogSettingsFrom(values: SettingsValues): DialogSettings {
+      return {
+        enabled: values.dialogEnabled !== false,
+        allowedUserId:
+          typeof values.dialogAllowedUserId === "string"
+            ? values.dialogAllowedUserId.trim()
+            : "",
+        skillId:
+          typeof values.dialogSkillId === "string"
+            ? values.dialogSkillId.trim()
+            : "",
+        webhookPath: DIALOG_WEBHOOK_PATH,
+        lastThreadId: dialogContext.threadId,
+        lastThreadTitle: dialogContext.threadTitle,
+        lastSeenUserId: lastSeenDialogUserId,
+      };
     }
 
     let probeController: AbortController | null = null;
@@ -1061,6 +1197,11 @@ export function createPlugin(deps: PluginDeps = {}) {
           : [formatThreadStatusSpeech(kind, thread.title ?? thread.titleFallback)];
 
       await speakOnStation(resolved.stationId, chunks);
+      await rememberDialogThread({
+        threadId: thread.id,
+        threadTitle: thread.title ?? thread.titleFallback ?? null,
+        lastSpokenText: chunks.join(" "),
+      });
     }
 
     async function buildSpeechChunksForText(
@@ -1132,6 +1273,9 @@ export function createPlugin(deps: PluginDeps = {}) {
       if (removed) {
         await persistThreadNotifyOverrides();
         publishStateChanged("thread-notify");
+      }
+      if (dialogContext.threadId === thread.id) {
+        await clearDialogThread();
       }
     });
 
@@ -1415,7 +1559,227 @@ export function createPlugin(deps: PluginDeps = {}) {
       },
     });
 
+    function dialogThreadLabel(): string {
+      const title = dialogContext.threadTitle?.trim() ?? "";
+      if (title !== "") return title;
+      const threadId = dialogContext.threadId ?? "";
+      return threadId !== "" ? threadId : "без названия";
+    }
+
+    function shortDialogError(cause: unknown): string {
+      const message = errorMessage(cause).trim();
+      return message === "" ? "неизвестная ошибка" : message;
+    }
+
+    async function resolvePendingInteraction(
+      threadId: string,
+      intent: Extract<AliceIntent, { kind: "message" }>,
+    ): Promise<string | null> {
+      let items: Awaited<
+        ReturnType<typeof bb.sdk.threads.interactions.list>
+      > = [];
+      try {
+        items = await bb.sdk.threads.interactions.list({ threadId });
+      } catch (cause) {
+        bb.log.warn(`[dialog] не удалось прочитать интеракции: ${shortDialogError(cause)}`);
+        return null;
+      }
+      const interaction = items.find((item) => item.status === "pending");
+      if (interaction === undefined) return null;
+
+      if (interaction.payload.kind === "approval") {
+        const decision = parseApprovalDecision(intent.text);
+        if (decision === null) return null;
+        try {
+          await bb.sdk.threads.interactions.resolve({
+            threadId,
+            interactionId: interaction.id,
+            resolution:
+              decision === "deny"
+                ? { decision: "deny" }
+                : { decision, grantedPermissions: null },
+          });
+        } catch (cause) {
+          bb.log.warn(`[dialog] не удалось подтвердить запрос: ${shortDialogError(cause)}`);
+          return "Не удалось подтвердить запрос в треде.";
+        }
+        return decision === "deny"
+          ? "Отклонила запрос в треде."
+          : "Подтвердила запрос в треде.";
+      }
+
+      if (interaction.payload.kind === "user_question") {
+        const questions = interaction.payload.questions;
+        const question = questions[0];
+        if (questions.length !== 1 || question === undefined) return null;
+        const matched = matchQuestionOption(intent.text, question.options ?? []);
+        const answers = {
+          [question.id]:
+            matched !== null
+              ? { selected: [matched] }
+              : { selected: [], freeText: intent.text },
+        };
+        try {
+          await bb.sdk.threads.interactions.resolve({
+            threadId,
+            interactionId: interaction.id,
+            resolution: { kind: "user_answer", answers },
+          });
+        } catch (cause) {
+          bb.log.warn(`[dialog] не удалось ответить на вопрос: ${shortDialogError(cause)}`);
+          return "Не удалось отправить ответ в тред.";
+        }
+        return `Ответ отправлен в тред ${dialogThreadLabel()}.`;
+      }
+
+      return null;
+    }
+
+    bb.http.route(
+      "POST",
+      "/alice-dialog",
+      async (c) => {
+        let parsed = aliceDialogRequestSchema.safeParse({});
+        try {
+          parsed = aliceDialogRequestSchema.safeParse(await c.req.json());
+        } catch {
+          return c.json(
+            { ok: false, error: "Invalid Yandex Dialogs payload" },
+            400,
+          );
+        }
+        if (!parsed.success) {
+          return c.json(
+            { ok: false, error: "Invalid Yandex Dialogs payload" },
+            400,
+          );
+        }
+
+        const data = parsed.data;
+        const version = data.version;
+        const intent = parseAliceIntent(data);
+        const isNew = data.session.new;
+        const dialog = dialogSettingsFrom(settingsValues);
+
+        if (intent.kind === "ping") {
+          return c.json(buildAliceResponse("pong", { endSession: true, version }));
+        }
+        if (!dialog.enabled) {
+          return c.json(
+            buildAliceResponse("Приём голосовых команд отключён в настройках БиБи.", {
+              endSession: true,
+              version,
+            }),
+          );
+        }
+        if (dialog.skillId !== "" && data.session.skill_id !== dialog.skillId) {
+          return c.json(
+            buildAliceResponse("Этот навык не разрешён в настройках БиБи.", {
+              endSession: true,
+              version,
+            }),
+          );
+        }
+
+        const userId = extractDialogUserId(data);
+        if (userId !== "" && userId !== lastSeenDialogUserId) {
+          lastSeenDialogUserId = userId;
+          publishStateChanged("dialog-user");
+        }
+        if (
+          dialog.allowedUserId !== "" &&
+          (userId === "" || userId !== dialog.allowedUserId)
+        ) {
+          return c.json(
+            buildAliceResponse("Доступ запрещён для этого аккаунта Яндекса.", {
+              endSession: true,
+              version,
+            }),
+          );
+        }
+
+        const endSession = isNew && intent.kind !== "empty";
+        const reply = (text: string, options?: { endSession?: boolean }) =>
+          c.json(
+            buildAliceResponse(text, {
+              endSession: options?.endSession ?? endSession,
+              version,
+            }),
+          );
+        const threadId = dialogContext.threadId;
+        const threadLabel = dialogThreadLabel();
+        const noActiveThread =
+          "Активный тред не выбран. Включи Алису на нужном треде в БиБи.";
+
+        switch (intent.kind) {
+          case "exit":
+            return reply("До связи.", { endSession: true });
+          case "empty":
+            return reply(
+              threadId !== null
+                ? `Активный тред: ${threadLabel}. Диктуй команду.`
+                : "На связи. Активный тред пока не выбран — включи Алису на нужном треде в БиБи.",
+              { endSession: false },
+            );
+          case "status":
+            return reply(
+              threadId !== null ? `Активный тред: ${threadLabel}.` : noActiveThread,
+            );
+          case "repeat":
+            return reply(dialogContext.lastSpokenText ?? "Последнего ответа ещё нет.");
+          case "stop": {
+            if (threadId === null) return reply(noActiveThread);
+            try {
+              await bb.sdk.threads.stop({ threadId });
+              return reply(`Остановила тред ${threadLabel}.`);
+            } catch (cause) {
+              bb.log.warn(`[dialog] не удалось остановить тред: ${shortDialogError(cause)}`);
+              return reply(`Не удалось остановить тред: ${shortDialogError(cause)}`);
+            }
+          }
+          case "message": {
+            if (threadId === null) return reply(noActiveThread);
+            const handled = await resolvePendingInteraction(threadId, intent);
+            if (handled !== null) return reply(handled);
+            try {
+              await bb.sdk.threads.send({
+                threadId,
+                input: [{ type: "text", text: intent.text, mentions: [] }],
+                mode: "queue-if-active",
+              });
+              return reply(`Отправила в тред ${threadLabel}.`);
+            } catch (cause) {
+              bb.log.warn(`[dialog] не удалось отправить в тред: ${shortDialogError(cause)}`);
+              return reply(`Не удалось отправить в тред: ${shortDialogError(cause)}`);
+            }
+          }
+          default:
+            return reply("Не понял команду.");
+        }
+      },
+      { auth: "token" },
+    );
+
     bb.rpc.register(rpcContract, {
+      getDialogSettings: async () => dialogSettingsFrom(settingsValues),
+
+      setDialogSettings: async ({ enabled, allowedUserId, skillId }) => {
+        const patch: Partial<{
+          dialogEnabled: boolean;
+          dialogAllowedUserId: string;
+          dialogSkillId: string;
+        }> = {};
+        if (enabled !== undefined) patch.dialogEnabled = enabled;
+        if (allowedUserId !== undefined) {
+          patch.dialogAllowedUserId = allowedUserId.trim();
+        }
+        if (skillId !== undefined) patch.dialogSkillId = skillId.trim();
+        const next = await settings.experimental_set(patch);
+        settingsValues = next;
+        publishStateChanged("dialog-settings");
+        return { ok: true, dialog: dialogSettingsFrom(next) };
+      },
+
       getStatus: async () => {
         const current = await readSettings();
         const token = current.oauthToken;
@@ -1745,6 +2109,12 @@ export function createPlugin(deps: PluginDeps = {}) {
         }
 
         await persistThreadNotifyOverrides();
+        if (enabled) {
+          await rememberDialogThread({ threadId });
+          if (dialogContext.threadTitle === null) {
+            await refreshDialogThreadTitle(threadId);
+          }
+        }
         publishStateChanged("thread-notify");
         const resolved = resolveThreadNotify(threadId, notify);
         return {
@@ -1789,6 +2159,12 @@ export function createPlugin(deps: PluginDeps = {}) {
         }
         try {
           await speakOnStation(targetStationId, chunks);
+          if (threadId !== undefined && threadId !== "") {
+            await rememberDialogThread({
+              threadId,
+              lastSpokenText: chunks.join(" "),
+            });
+          }
           return { ok: true, spokenText: chunks.join(" ") };
         } catch (cause) {
           return { ok: false, error: quasarError(cause) };

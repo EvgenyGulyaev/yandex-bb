@@ -292,3 +292,15 @@ export const threadNotifyStateSchema = z.object({
 });
 
 export type ThreadNotifyState = z.infer<typeof threadNotifyStateSchema>;
+
+export const dialogSettingsSchema = z.object({
+  enabled: z.boolean().default(true),
+  allowedUserId: z.string().default(""),
+  skillId: z.string().default(""),
+  webhookPath: z.string(),
+  lastThreadId: z.string().nullable().default(null),
+  lastThreadTitle: z.string().nullable().default(null),
+  lastSeenUserId: z.string().nullable().default(null),
+});
+
+export type DialogSettings = z.infer<typeof dialogSettingsSchema>;

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
+import { useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type { rpcContract } from "../../server";
 import type {
+  DialogSettings,
   NotifyReplyMode,
   NotifySettings,
   SmartHomeStation,
@@ -11,6 +12,8 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { OAuthGuide } from "./OAuthSetupCard";
+
+const STATE_CHANGED = "state-changed";
 
 type TestResult =
   | { state: "idle" }
@@ -376,6 +379,143 @@ export function ConnectionSettingsSection() {
               </Button>
             </div>
           </div>
+        ) : null}
+      </div>
+
+      {quasarConfigured ? <DialogSettingsCard /> : null}
+    </div>
+  );
+}
+
+const EMPTY_DIALOG: DialogSettings = {
+  enabled: true,
+  allowedUserId: "",
+  skillId: "",
+  webhookPath: "/api/v1/plugins/alice-smart-home/http/alice-dialog",
+  lastThreadId: null,
+  lastThreadTitle: null,
+  lastSeenUserId: null,
+};
+
+function DialogSettingsCard() {
+  const rpc = useRpc<typeof rpcContract>();
+  const [dialog, setDialog] = useState<DialogSettings>(EMPTY_DIALOG);
+  const [allowedUserId, setAllowedUserId] = useState("");
+  const [skillId, setSkillId] = useState("");
+  const [revision, setRevision] = useState(0);
+
+  useRealtime(
+    STATE_CHANGED,
+    useCallback(() => setRevision((value) => value + 1), []),
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    rpc
+      .call("getDialogSettings")
+      .then((response) => {
+        if (cancelled) return;
+        setDialog(response);
+        setAllowedUserId(response.allowedUserId);
+        setSkillId(response.skillId);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [rpc, revision]);
+
+  const apply = async (patch: {
+    enabled?: boolean;
+    allowedUserId?: string;
+    skillId?: string;
+  }): Promise<void> => {
+    try {
+      const response = await rpc.call("setDialogSettings", patch);
+      setDialog(response.dialog);
+      setAllowedUserId(response.dialog.allowedUserId);
+      setSkillId(response.dialog.skillId);
+    } catch (cause) {
+      toast.error(
+        cause instanceof Error ? cause.message : "Не удалось сохранить настройки.",
+      );
+    }
+  };
+
+  const bindLastUserId = async (): Promise<void> => {
+    if (dialog.lastSeenUserId === null) return;
+    await apply({ allowedUserId: dialog.lastSeenUserId });
+    toast.success("Последний user_id привязан");
+  };
+
+  return (
+    <div className="flex flex-col gap-3 border-t border-border/70 pt-3">
+      <p className="text-sm font-medium">
+        Голосовой ответ от Алисы (Яндекс Диалоги)
+      </p>
+      <label className="flex items-center gap-1.5 text-xs">
+        <input
+          type="checkbox"
+          aria-label="Принимать голосовые команды через webhook"
+          checked={dialog.enabled}
+          onChange={(event) => {
+            void apply({ enabled: event.target.checked });
+          }}
+        />
+        Принимать голосовые команды через webhook
+      </label>
+      <p className="text-xs text-muted-foreground">
+        Webhook: <code className="break-all">{dialog.webhookPath}</code>
+      </p>
+      <p className="text-xs text-muted-foreground">
+        {dialog.lastThreadId !== null
+          ? `Активный тред: ${dialog.lastThreadTitle ?? dialog.lastThreadId}`
+          : "Активный тред не выбран: включите Алису на нужном треде."}
+      </p>
+      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+        Разрешённый user_id Яндекса
+        <input
+          aria-label="Разрешённый user_id Яндекса"
+          className="h-8 rounded-md border border-input bg-transparent px-2 text-xs text-foreground"
+          value={allowedUserId}
+          onChange={(event) => setAllowedUserId(event.target.value)}
+        />
+      </label>
+      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+        Skill ID навыка
+        <input
+          aria-label="Skill ID навыка"
+          className="h-8 rounded-md border border-input bg-transparent px-2 text-xs text-foreground"
+          value={skillId}
+          onChange={(event) => setSkillId(event.target.value)}
+        />
+      </label>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            void apply({
+              allowedUserId: allowedUserId.trim(),
+              skillId: skillId.trim(),
+            });
+          }}
+        >
+          <Icon name="Check" className="size-4" />
+          Сохранить
+        </Button>
+        {dialog.lastSeenUserId !== null &&
+        dialog.lastSeenUserId !== dialog.allowedUserId ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="text-xs"
+            onClick={() => void bindLastUserId()}
+          >
+            Привязать последний user_id
+          </Button>
         ) : null}
       </div>
     </div>

@@ -22,6 +22,7 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import { Icon } from "../components/ui/icon";
 import type {
+  DialogSettings,
   NotifySettings,
   SmartHomeSnapshot,
   SmartHomeStation,
@@ -2397,5 +2398,104 @@ describe("слоты голосовых уведомлений", () => {
         threadId: "thr-voice",
       });
     });
+  });
+});
+
+describe("настройки голосового webhook", () => {
+  const dialogSettings: DialogSettings = {
+    enabled: true,
+    allowedUserId: "",
+    skillId: "",
+    webhookPath: "/api/v1/plugins/alice-smart-home/http/alice-dialog",
+    lastThreadId: "thr-voice",
+    lastThreadTitle: "Голос",
+    lastSeenUserId: "yandex-user-1",
+  };
+
+  function renderDialogSettings(overrides: {
+    dialog?: Partial<DialogSettings>;
+    calls?: unknown[];
+  } = {}): unknown[] {
+    const calls = overrides.calls ?? [];
+    let state = { ...dialogSettings, ...overrides.dialog };
+    renderSlot(settingsSection, {}, {
+      rpc: {
+        getStatus: () => ({
+          configured: true,
+          providerId: "yandex-official",
+          pollIntervalSec: 15,
+          showOtherDevices: true,
+          hideOfflineDevices: true,
+          hideSensors: true,
+          quasarConfigured: true,
+          quasarRealtime: true,
+          glagolLocal: true,
+        }),
+        getStations: () => ({
+          quasarConfigured: true,
+          realtimeConnected: false,
+          stations: [station],
+          notify: EMPTY_NOTIFY,
+          error: null,
+        }),
+        getDialogSettings: () => state,
+        setDialogSettings: (input: {
+          enabled?: boolean;
+          allowedUserId?: string;
+          skillId?: string;
+        }) => {
+          calls.push(input);
+          state = { ...state, ...input };
+          return { ok: true, dialog: state };
+        },
+      } as never,
+    });
+    return calls;
+  }
+
+  it("показывает блок, путь webhook и активный тред", async () => {
+    renderDialogSettings();
+
+    expect(await screen.findByText("Голосовой ответ от Алисы (Яндекс Диалоги)")).toBeTruthy();
+    expect(
+      await screen.findByLabelText("Принимать голосовые команды через webhook"),
+    ).toHaveProperty("checked", true);
+    expect(
+      screen.getByText("/api/v1/plugins/alice-smart-home/http/alice-dialog"),
+    ).toBeTruthy();
+    expect(screen.getByText("Активный тред: Голос")).toBeTruthy();
+  });
+
+  it("привязывает последний user_id одним кликом", async () => {
+    const calls = renderDialogSettings();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Привязать последний user_id" }),
+    );
+    await waitFor(() => {
+      expect(calls).toContainEqual({ allowedUserId: "yandex-user-1" });
+    });
+  });
+
+  it("сохраняет user_id и skill id", async () => {
+    const calls = renderDialogSettings({ dialog: { lastSeenUserId: null } });
+
+    fireEvent.change(await screen.findByLabelText("Разрешённый user_id Яндекса"), {
+      target: { value: " yandex-user-2 " },
+    });
+    fireEvent.change(screen.getByLabelText("Skill ID навыка"), {
+      target: { value: "skill-2" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        allowedUserId: "yandex-user-2",
+        skillId: "skill-2",
+      });
+    });
+    expect(
+      screen.queryByRole("button", { name: "Привязать последний user_id" }),
+    ).toBeNull();
   });
 });
