@@ -42,6 +42,9 @@ const EMPTY_NOTIFY: NotifySettings = {
   onInteraction: false,
   scope: "selected",
   replyMode: "summary",
+  llmBaseUrl: "",
+  llmModel: "",
+  llmConfigured: false,
 };
 
 const INITIAL_STATE: SmartHomeViewState = {

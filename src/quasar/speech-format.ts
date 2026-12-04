@@ -1,7 +1,10 @@
 import type { NotifyReplyMode } from "../shared/schema";
 
-const DEFAULT_SPEECH_LIMIT = 240;
-const IDLE_SPEECH_LIMIT = 260;
+export const MAX_ALICE_TTS_LENGTH = 100;
+
+const DEFAULT_SPEECH_LIMIT = MAX_ALICE_TTS_LENGTH;
+const CHUNK_TOTAL_LIMIT = 280;
+const MAX_CHUNKS = 3;
 
 export function cleanThreadTitle(raw: string | null): string {
   if (raw === null) return "";
@@ -61,31 +64,151 @@ export function cleanMarkdownForSpeech(
   return clampSpeech(text, maxLength);
 }
 
+export interface SpeechChunkOptions {
+  maxChunkLength?: number;
+  maxChunks?: number;
+  maxTotalLength?: number;
+}
+
+export function splitTextIntoSpeechChunks(
+  raw: string,
+  options?: SpeechChunkOptions,
+): string[] {
+  const maxChunkLength = options?.maxChunkLength ?? MAX_ALICE_TTS_LENGTH;
+  const maxChunks = options?.maxChunks ?? MAX_CHUNKS;
+  const maxTotalLength = options?.maxTotalLength ?? CHUNK_TOTAL_LIMIT;
+  const cleaned = cleanMarkdownForSpeech(raw, maxTotalLength);
+  if (cleaned === "") return [];
+  if (cleaned.length <= maxChunkLength) return [cleaned];
+
+  const sentences = cleaned.split(/(?<=[.!?…])\s+/u);
+  const chunks: string[] = [];
+  let current = "";
+
+  const flush = (): void => {
+    const value = current.trim();
+    if (value !== "") chunks.push(value);
+    current = "";
+  };
+
+  for (const sentence of sentences) {
+    if (chunks.length >= maxChunks) break;
+    if (sentence.length > maxChunkLength) {
+      flush();
+      for (const piece of splitLongSentence(sentence, maxChunkLength)) {
+        if (chunks.length >= maxChunks) break;
+        chunks.push(piece);
+      }
+      continue;
+    }
+    const candidate = current === "" ? sentence : `${current} ${sentence}`;
+    if (candidate.length <= maxChunkLength) {
+      current = candidate;
+      continue;
+    }
+    flush();
+    current = sentence;
+  }
+
+  if (chunks.length < maxChunks) flush();
+  return chunks.filter((chunk) => chunk !== "");
+}
+
+export function formatThreadStatusSpeech(
+  kind: "idle" | "failed" | "interaction",
+  threadTitle: string | null,
+  maxLength = MAX_ALICE_TTS_LENGTH,
+): string {
+  const phrase = (title: string): string => {
+    if (kind === "idle") {
+      return title === "" ? "Тред завершён" : `Тред ${title} завершён`;
+    }
+    if (kind === "failed") {
+      return title === "" ? "Ошибка в треде" : `Ошибка в треде ${title}`;
+    }
+    return title === ""
+      ? "Тред ждёт вашего ответа"
+      : `Тред ${title} ждёт вашего ответа`;
+  };
+
+  const title = cleanThreadTitle(threadTitle);
+  const whole = phrase(title);
+  if (whole.length <= maxLength) return whole;
+
+  // ponytail: бинарный поиск по длине заголовка — фраза монотонна по длине.
+  let low = 0;
+  let high = title.length;
+  let best = phrase("");
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    const candidate = phrase(truncateWithEllipsis(title, middle));
+    if (candidate.length <= maxLength) {
+      best = candidate;
+      low = middle + 1;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return best;
+}
+
 export function formatThreadIdleSpeech(options: {
   threadTitle: string | null;
   lastAssistantText: string | null;
   mode: NotifyReplyMode;
   maxLength?: number;
 }): string {
-  const maxLength = options.maxLength ?? IDLE_SPEECH_LIMIT;
-  const title = cleanThreadTitle(options.threadTitle);
-  const fallback = title === "" ? "Тред завершён" : `Тред ${title} завершён`;
+  const maxLength = options.maxLength ?? MAX_ALICE_TTS_LENGTH;
+  const fallback = formatThreadStatusSpeech(
+    "idle",
+    options.threadTitle,
+    maxLength,
+  );
   if (options.mode === "status") return fallback;
 
-  const prefix = title === "" ? "" : `${title}. `;
-  const budget = Math.max(80, maxLength - prefix.length);
   const summary = options.lastAssistantText
-    ? cleanMarkdownForSpeech(options.lastAssistantText, budget)
+    ? cleanMarkdownForSpeech(options.lastAssistantText, maxLength)
     : "";
   if (summary === "") return fallback;
-  return `${prefix}${summary}`;
+  return summary;
 }
 
 export function formatMessageSpeech(
   raw: string,
-  maxLength = IDLE_SPEECH_LIMIT,
+  maxLength = MAX_ALICE_TTS_LENGTH,
 ): string {
   return cleanMarkdownForSpeech(raw, maxLength);
+}
+
+export function estimateSpeechDurationMs(text: string): number {
+  return Math.min(9_000, Math.max(2_000, Math.round(text.length * 72 + 800)));
+}
+
+function splitLongSentence(sentence: string, maxChunkLength: number): string[] {
+  const words = sentence.split(/\s+/u).filter((word) => word !== "");
+  const pieces: string[] = [];
+  let current = "";
+  for (const word of words) {
+    const candidate = current === "" ? word : `${current} ${word}`;
+    if (candidate.length <= maxChunkLength) {
+      current = candidate;
+      continue;
+    }
+    if (current !== "") pieces.push(current);
+    current = word.length > maxChunkLength ? word.slice(0, maxChunkLength) : word;
+  }
+  if (current !== "") pieces.push(current);
+
+  return pieces.map((piece) => {
+    if (piece.length <= maxChunkLength) return piece;
+    return piece.slice(0, maxChunkLength);
+  });
+}
+
+function truncateWithEllipsis(text: string, limit: number): string {
+  if (limit <= 0) return "";
+  if (text.length <= limit) return text;
+  return `${text.slice(0, Math.max(0, limit - 1)).trimEnd()}…`;
 }
 
 function labelForSpeech(label: string): string {

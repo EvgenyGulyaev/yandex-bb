@@ -2,7 +2,11 @@ import { useCallback, useEffect, useState } from "react";
 import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type { rpcContract } from "../../server";
-import type { NotifySettings, SmartHomeStation } from "../shared/schema";
+import type {
+  NotifyReplyMode,
+  NotifySettings,
+  SmartHomeStation,
+} from "../shared/schema";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
@@ -27,6 +31,9 @@ const EMPTY_NOTIFY: NotifySettings = {
   onInteraction: false,
   scope: "selected",
   replyMode: "summary",
+  llmBaseUrl: "",
+  llmModel: "",
+  llmConfigured: false,
 };
 
 export function ConnectionSettingsSection() {
@@ -260,13 +267,20 @@ export function ConnectionSettingsSection() {
                 }}
               >
                 <option value="">Не выбрана</option>
-                {stations.map((station) => (
-                  <option key={station.id} value={station.id}>
-                    {station.name}
-                    {station.roomName ? ` — ${station.roomName}` : ""}
-                  </option>
-                ))}
+                {stations
+                  .filter((item) => item.online)
+                  .map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                      {item.roomName ? ` — ${item.roomName}` : ""}
+                    </option>
+                  ))}
               </select>
+              {stations.every((item) => !item.online) ? (
+                <span className="text-[11px] text-muted-foreground">
+                  Нет Станций онлайн
+                </span>
+              ) : null}
             </label>
             <div className="flex flex-wrap gap-3">
               <label className="flex flex-col gap-1 text-xs text-muted-foreground">
@@ -292,17 +306,24 @@ export function ConnectionSettingsSection() {
                   className="h-8 rounded-md border border-input bg-transparent px-2 text-xs text-foreground"
                   value={notify.replyMode}
                   onChange={(event) => {
-                    void saveNotify({
-                      replyMode:
-                        event.target.value === "status" ? "status" : "summary",
-                    });
+                    void saveNotify({ replyMode: replyModeOf(event.target.value) });
                   }}
                 >
-                  <option value="summary">Краткий ответ ассистента</option>
+                  <option value="summary">Кратко (до 100 симв., 0 токенов)</option>
+                  <option value="chunks">
+                    Чанками (до ~280 симв., 0 токенов)
+                  </option>
+                  <option value="llm">LLM-выжимка (до 100 симв.)</option>
                   <option value="status">Только статус треда</option>
                 </select>
               </label>
             </div>
+            {notify.replyMode === "llm" ? (
+              <LlmSettings
+                notify={notify}
+                onSave={(patch) => void saveNotify(patch)}
+              />
+            ) : null}
             <div className="flex flex-wrap gap-3 text-xs">
               <label className="flex items-center gap-1.5">
                 <input
@@ -357,6 +378,66 @@ export function ConnectionSettingsSection() {
           </div>
         ) : null}
       </div>
+    </div>
+  );
+}
+
+function replyModeOf(value: string): NotifyReplyMode {
+  return value === "chunks" || value === "llm" || value === "status"
+    ? value
+    : "summary";
+}
+
+function LlmSettings({
+  notify,
+  onSave,
+}: {
+  notify: NotifySettings;
+  onSave: (patch: { llmBaseUrl: string; llmModel: string }) => void;
+}) {
+  const [baseUrl, setBaseUrl] = useState(notify.llmBaseUrl);
+  const [model, setModel] = useState(notify.llmModel);
+
+  useEffect(() => {
+    setBaseUrl(notify.llmBaseUrl);
+  }, [notify.llmBaseUrl]);
+  useEffect(() => {
+    setModel(notify.llmModel);
+  }, [notify.llmModel]);
+
+  const save = (): void => {
+    if (baseUrl === notify.llmBaseUrl && model === notify.llmModel) return;
+    onSave({ llmBaseUrl: baseUrl.trim(), llmModel: model.trim() });
+  };
+
+  return (
+    <div className="flex flex-col gap-2 rounded-md border border-border/70 p-2">
+      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+        LLM Base URL
+        <input
+          aria-label="LLM Base URL"
+          placeholder="https://api.openai.com/v1"
+          className="h-8 rounded-md border border-input bg-transparent px-2 text-xs text-foreground"
+          value={baseUrl}
+          onChange={(event) => setBaseUrl(event.target.value)}
+          onBlur={save}
+        />
+      </label>
+      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+        LLM Модель
+        <input
+          aria-label="LLM Модель"
+          placeholder="gpt-4o-mini"
+          className="h-8 rounded-md border border-input bg-transparent px-2 text-xs text-foreground"
+          value={model}
+          onChange={(event) => setModel(event.target.value)}
+          onBlur={save}
+        />
+      </label>
+      <p className="text-[11px] text-muted-foreground">
+        API-ключ (если требуется) задаётся в секретном поле «LLM API-ключ для
+        выжимки» выше. Без настроек сработает фолбэк на краткий режим.
+      </p>
     </div>
   );
 }

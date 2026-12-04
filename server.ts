@@ -13,6 +13,7 @@ import {
   threadNotifyStationSchema,
   type ConnectionState,
   type Favorites,
+  type NotifyReplyMode,
   type NotifySettings,
   type SmartHomeCapability,
   type SmartHomeSnapshot,
@@ -21,10 +22,12 @@ import {
   type ThreadNotifyStation,
 } from "./src/shared/schema";
 import {
-  cleanThreadTitle,
-  formatMessageSpeech,
-  formatThreadIdleSpeech,
+  MAX_ALICE_TTS_LENGTH,
+  cleanMarkdownForSpeech,
+  formatThreadStatusSpeech,
+  splitTextIntoSpeechChunks,
 } from "./src/quasar/speech-format";
+import { summarizeForSpeechWithLlm } from "./src/quasar/llm-summary";
 import {
   OfficialYandexProvider,
   connectionStateOf,
@@ -153,6 +156,8 @@ export const rpcContract = defineRpcContract({
         onInteraction: z.boolean().optional(),
         scope: notifyScopeSchema.optional(),
         replyMode: notifyReplyModeSchema.optional(),
+        llmBaseUrl: z.string().max(300).optional(),
+        llmModel: z.string().max(120).optional(),
       })
       .strict(),
     output: z.object({ ok: z.boolean(), notify: notifySettingsSchema }),
@@ -268,6 +273,8 @@ interface ProbeDetails {
 
 export interface PluginDeps {
   fetchImpl?: typeof fetch;
+  llmFetchImpl?: typeof fetch;
+  quasarDelayImpl?: (ms: number, signal?: AbortSignal) => Promise<void>;
   baseUrl?: string;
   probeOnlineStates?: boolean;
   quasarFetchImpl?: typeof fetch;
@@ -362,12 +369,29 @@ export function createPlugin(deps: PluginDeps = {}) {
       notifyReplyMode: {
         type: "select",
         label: "Формат озвучки ответа",
-        options: ["summary", "status"],
+        options: ["summary", "chunks", "llm", "status"],
         experimental_optionLabels: {
-          summary: "Краткий ответ ассистента",
+          summary: "Кратко (до 100 симв., 0 токенов)",
+          chunks: "Чанками (до ~280 симв., 0 токенов)",
+          llm: "LLM-выжимка (до 100 симв.)",
           status: "Только статус треда",
         },
         default: "summary",
+      },
+      notifyLlmBaseUrl: {
+        type: "string",
+        label: "LLM Base URL для выжимки (OpenAI-compatible)",
+        default: "",
+      },
+      notifyLlmModel: {
+        type: "string",
+        label: "LLM Модель для выжимки",
+        default: "",
+      },
+      notifyLlmApiKey: {
+        type: "string",
+        label: "LLM API-ключ для выжимки (опционально)",
+        secret: true,
       },
     });
 
@@ -700,6 +724,7 @@ export function createPlugin(deps: PluginDeps = {}) {
     let quasarSpeakersInflight: Promise<QuasarSpeakerInfo[]> | null = null;
     const quasarPlayerStates = new Map<string, StationPlayerState>();
     const notifyCooldowns = new Map<string, number>();
+    const stationSpeechControllers = new Map<string, AbortController>();
 
     type SettingsValues = Awaited<ReturnType<typeof settings.get>>;
 
@@ -713,6 +738,14 @@ export function createPlugin(deps: PluginDeps = {}) {
     }
 
     function notifySettingsFrom(values: SettingsValues): NotifySettings {
+      const llmBaseUrl =
+        typeof values.notifyLlmBaseUrl === "string"
+          ? values.notifyLlmBaseUrl.trim()
+          : "";
+      const llmModel =
+        typeof values.notifyLlmModel === "string"
+          ? values.notifyLlmModel.trim()
+          : "";
       return {
         stationId:
           typeof values.notifyStationId === "string"
@@ -722,7 +755,11 @@ export function createPlugin(deps: PluginDeps = {}) {
         onFailed: values.notifyOnThreadFailed === true,
         onInteraction: values.notifyOnInteraction === true,
         scope: values.notifyScope === "all" ? "all" : "selected",
-        replyMode: values.notifyReplyMode === "status" ? "status" : "summary",
+        replyMode: replyModeFrom(values.notifyReplyMode),
+        llmBaseUrl,
+        llmModel,
+        // ponytail: секрет notifyLlmApiKey наружу не отдаём — только флаг.
+        llmConfigured: llmBaseUrl !== "" && llmModel !== "",
       };
     }
 
@@ -778,7 +815,12 @@ export function createPlugin(deps: PluginDeps = {}) {
           ? {}
           : { fetchImpl: deps.quasarFetchImpl }),
       });
-      const cloud = new QuasarCloudClient({ session });
+      const cloud = new QuasarCloudClient({
+        session,
+        ...(deps.quasarDelayImpl === undefined
+          ? {}
+          : { delayImpl: deps.quasarDelayImpl }),
+      });
       quasarSession = session;
       quasarCloud = cloud;
       quasarCookieKey = cookie;
@@ -1005,30 +1047,73 @@ export function createPlugin(deps: PluginDeps = {}) {
       if (now - last < NOTIFY_COOLDOWN_MS) return;
       notifyCooldowns.set(thread.id, now);
 
-      const title = cleanThreadTitle(thread.title ?? thread.titleFallback);
-      const message =
+      const fallbackStatus = formatThreadStatusSpeech(
+        "idle",
+        thread.title ?? thread.titleFallback,
+      );
+      const chunks =
         kind === "idle"
-          ? formatThreadIdleSpeech({
-              threadTitle: thread.title ?? thread.titleFallback,
-              lastAssistantText: lastAssistantText ?? null,
-              mode: notify.replyMode,
-            })
-          : kind === "failed"
-            ? title === ""
-              ? "Ошибка в треде"
-              : `Ошибка в треде ${title}`
-            : title === ""
-              ? "Тред ждёт вашего ответа"
-              : `Тред ${title} ждёт вашего ответа`;
+          ? await buildSpeechChunksForText(
+              lastAssistantText ?? "",
+              notify,
+              fallbackStatus,
+            )
+          : [formatThreadStatusSpeech(kind, thread.title ?? thread.titleFallback)];
 
+      await speakOnStation(resolved.stationId, chunks);
+    }
+
+    async function buildSpeechChunksForText(
+      rawText: string,
+      notify: NotifySettings,
+      fallback: string,
+    ): Promise<string[]> {
+      if (notify.replyMode === "status") return [fallback];
+      if (notify.replyMode === "chunks") {
+        const chunks = splitTextIntoSpeechChunks(rawText);
+        return chunks.length > 0 ? chunks : [fallback];
+      }
+      const short = cleanMarkdownForSpeech(rawText, MAX_ALICE_TTS_LENGTH);
+      if (notify.replyMode === "llm" && notify.llmConfigured) {
+        const summarized = await summarizeForSpeechWithLlm({
+          baseUrl: notify.llmBaseUrl,
+          model: notify.llmModel,
+          text: rawText,
+          ...(typeof settingsValues.notifyLlmApiKey === "string" &&
+          settingsValues.notifyLlmApiKey.trim() !== ""
+            ? { apiKey: settingsValues.notifyLlmApiKey }
+            : {}),
+          ...(deps.llmFetchImpl === undefined
+            ? {}
+            : { fetchImpl: deps.llmFetchImpl }),
+        });
+        if (summarized !== null && summarized.trim() !== "") {
+          return [summarized];
+        }
+      }
+      return [short === "" ? fallback : short];
+    }
+
+    async function speakOnStation(
+      stationId: string,
+      chunks: string[],
+    ): Promise<void> {
+      const previous = stationSpeechControllers.get(stationId);
+      if (previous !== undefined) previous.abort();
+      const controller = new AbortController();
+      stationSpeechControllers.set(stationId, controller);
       try {
         const clients = getQuasarClients();
         if (clients === null) return;
-        await clients.cloud.say(resolved.stationId, message);
+        await clients.cloud.sayChunks(stationId, chunks, controller.signal);
       } catch (cause) {
         bb.log.warn(
           `[quasar] голосовое уведомление не отправлено: ${quasarError(cause)}`,
         );
+      } finally {
+        if (stationSpeechControllers.get(stationId) === controller) {
+          stationSpeechControllers.delete(stationId);
+        }
       }
     }
 
@@ -1550,6 +1635,8 @@ export function createPlugin(deps: PluginDeps = {}) {
         onInteraction,
         scope,
         replyMode,
+        llmBaseUrl,
+        llmModel,
       }) => {
         const patch: Partial<{
           notifyStationId: string;
@@ -1558,6 +1645,8 @@ export function createPlugin(deps: PluginDeps = {}) {
           notifyOnInteraction: boolean;
           notifyScope: string;
           notifyReplyMode: string;
+          notifyLlmBaseUrl: string;
+          notifyLlmModel: string;
         }> = {};
         if (stationId !== undefined) patch.notifyStationId = stationId;
         if (onIdle !== undefined) patch.notifyOnThreadIdle = onIdle;
@@ -1567,6 +1656,8 @@ export function createPlugin(deps: PluginDeps = {}) {
         }
         if (scope !== undefined) patch.notifyScope = scope;
         if (replyMode !== undefined) patch.notifyReplyMode = replyMode;
+        if (llmBaseUrl !== undefined) patch.notifyLlmBaseUrl = llmBaseUrl;
+        if (llmModel !== undefined) patch.notifyLlmModel = llmModel;
         const next = await settings.experimental_set(patch);
         settingsValues = next;
         publishStateChanged("notify-settings");
@@ -1685,17 +1776,20 @@ export function createPlugin(deps: PluginDeps = {}) {
               "Станция не выбрана. Выберите Станцию в настройках плагина «Умный дом».",
           };
         }
-        const spokenText = formatMessageSpeech(text, 260);
-        if (spokenText === "") {
+        const spokenChunks = await buildSpeechChunksForText(
+          text,
+          notify.replyMode === "status"
+            ? { ...notify, replyMode: "summary" }
+            : notify,
+          "",
+        );
+        const chunks = spokenChunks.filter((chunk) => chunk !== "");
+        if (chunks.length === 0) {
           return { ok: false, error: "В сообщении нет текста для озвучки." };
         }
         try {
-          const clients = getQuasarClients();
-          if (clients === null) {
-            return { ok: false, error: "Cookie Яндекса не задан." };
-          }
-          await clients.cloud.say(targetStationId, spokenText);
-          return { ok: true, spokenText };
+          await speakOnStation(targetStationId, chunks);
+          return { ok: true, spokenText: chunks.join(" ") };
         } catch (cause) {
           return { ok: false, error: quasarError(cause) };
         }
@@ -1834,6 +1928,10 @@ export function createPlugin(deps: PluginDeps = {}) {
       leaseExpiresAt = 0;
       resetQuasarClients();
       notifyCooldowns.clear();
+      for (const controller of stationSpeechControllers.values()) {
+        controller.abort();
+      }
+      stationSpeechControllers.clear();
       threadNotifyOverrides.clear();
       bb.log.info("disposed");
     });
@@ -1945,6 +2043,12 @@ function probeDelay(ms: number, signal: AbortSignal): Promise<void> {
 function errorMessage(cause: unknown): string {
   const message = cause instanceof Error ? cause.message : String(cause);
   return sanitizeMessage(message);
+}
+
+function replyModeFrom(value: unknown): NotifyReplyMode {
+  return value === "chunks" || value === "llm" || value === "status"
+    ? value
+    : "summary";
 }
 
 function isSensorType(type: string): boolean {

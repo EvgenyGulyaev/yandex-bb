@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
@@ -110,6 +111,9 @@ const EMPTY_NOTIFY: NotifySettings = {
   onInteraction: false,
   scope: "selected",
   replyMode: "summary",
+  llmBaseUrl: "",
+  llmModel: "",
+  llmConfigured: false,
 };
 
 const station: SmartHomeStation = {
@@ -1810,8 +1814,12 @@ describe("слоты голосовых уведомлений", () => {
     await waitFor(() => {
       expect(
         captured.current?.choices?.items.map((choice) => choice.id),
-      ).toContain("station:iot-station-2");
-    });    expect(captured.current?.choices?.items).toContainEqual(
+      ).toContain("station:iot-station-1");
+    });
+    expect(
+      captured.current?.choices?.items.map((choice) => choice.id),
+    ).not.toContain("station:iot-station-2");
+    expect(captured.current?.choices?.items).toContainEqual(
       expect.objectContaining({
         id: "default",
         label: "По умолчанию (Станция на кухне)",
@@ -1820,14 +1828,14 @@ describe("слоты голосовых уведомлений", () => {
     );
     expect(captured.current?.choices?.items).toContainEqual(
       expect.objectContaining({
-        id: "station:iot-station-2",
-        label: "Колонка в спальне · оффлайн",
+        id: "station:iot-station-1",
+        label: "Станция на кухне · Кухня",
       }),
     );
 
     await act(async () => {
       await captured.current?.run({
-        value: "station:iot-station-2",
+        value: "station:iot-station-1",
         requestRename: () => {},
       });
     });
@@ -1835,9 +1843,43 @@ describe("слоты голосовых уведомлений", () => {
       expect(calls).toContainEqual({
         threadId: "thr-voice",
         enabled: true,
-        stationId: "iot-station-2",
+        stationId: "iot-station-1",
       });
     });
+  });
+
+  it("меню треда не предлагает оффлайн-Станцию по умолчанию", async () => {
+    const captured: { current: PluginThreadAction | null } = { current: null };
+    renderSlot(
+      { component: ThreadActionProbe },
+      {
+        registration: aliceMenuThreadAction,
+        target: threadTarget("thr-voice"),
+        onItem: (value: PluginThreadAction | null) => {
+          captured.current = value;
+        },
+      },
+      {
+        rpc: {
+          getThreadNotifyStates: () =>
+            notifyStatesResponse({
+              stationId: "iot-station-2",
+              states: {
+                "thr-voice": { enabled: false, stationId: "iot-station-2" },
+              },
+            }),
+        } as never,
+      },
+    );
+
+    await waitFor(() => {
+      expect(
+        captured.current?.choices?.items.map((choice) => choice.id),
+      ).toContain("station:iot-station-1");
+    });
+    const ids = captured.current?.choices?.items.map((choice) => choice.id);
+    expect(ids).not.toContain("default");
+    expect(ids).not.toContain("station:iot-station-2");
   });
 
   it("кнопка композера скрыта без Quasar и открывает Popover", async () => {
@@ -1899,7 +1941,7 @@ describe("слоты голосовых уведомлений", () => {
     });
   });
 
-  it("Popover показывает список и выбирает Станцию", async () => {
+  it("Popover показывает только онлайн-Станции и выбирает одну из них", async () => {
     const calls: Array<{ method: string; input: unknown }> = [];
     renderSlot({ component: AliceComposerNotifyButton }, {}, {
       composer: threadComposer,
@@ -1920,7 +1962,7 @@ describe("слоты голосовых уведомлений", () => {
             ok: true,
             threadId: input.threadId,
             enabled: input.enabled,
-            stationId: input.stationId ?? "iot-station-2",
+            stationId: input.stationId ?? "iot-station-1",
           };
         },
         setNotifySettings: (input: { replyMode?: string }) => {
@@ -1944,18 +1986,19 @@ describe("слоты голосовых уведомлений", () => {
     expect(screen.getByText("по умолч.")).toBeTruthy();
 
     const options = screen.getAllByRole("option");
+    expect(options).toHaveLength(2);
     expect(options[1]?.textContent).toContain("Станция на кухне");
-    expect(options[2]?.textContent).toContain("Колонка в спальне");
-    expect(options[2]?.textContent).toContain("оффлайн");
+    expect(screen.queryByText(/Колонка в спальне/)).toBeNull();
+    expect(screen.queryByText("оффлайн")).toBeNull();
 
-    fireEvent.click(screen.getByRole("option", { name: /Колонка в спальне/ }));
+    fireEvent.click(screen.getByRole("option", { name: /Станция на кухне/ }));
     await waitFor(() => {
       expect(calls).toContainEqual({
         method: "setThreadNotify",
         input: {
           threadId: "thr-voice",
           enabled: true,
-          stationId: "iot-station-2",
+          stationId: "iot-station-1",
         },
       });
     });
@@ -2084,6 +2127,169 @@ describe("слоты голосовых уведомлений", () => {
         screen.queryByRole("listbox", { name: "Станция для озвучки треда" }),
       ).toBeNull();
     });
+  });
+
+  it("Popover содержит все 4 режима и сохраняет chunks и llm", async () => {
+    const calls: Array<{ method: string; input: unknown }> = [];
+    renderSlot({ component: AliceComposerNotifyButton }, {}, {
+      composer: threadComposer,
+      rpc: {
+        getThreadNotifyStates: () =>
+          notifyStatesResponse({
+            states: {
+              "thr-voice": { enabled: true, stationId: "iot-station-1" },
+            },
+          }),
+        setNotifySettings: (input: { replyMode?: string }) => {
+          calls.push({ method: "setNotifySettings", input });
+          return {
+            ok: true,
+            notify: { ...EMPTY_NOTIFY, replyMode: input.replyMode ?? "summary" },
+          };
+        },
+      } as never,
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Озвучка на Алисе" }),
+    );
+    const group = await screen.findByRole("group", { name: "Формат озвучки" });
+    const labels = within(group)
+      .getAllByRole("button")
+      .map((button) => button.textContent);
+    expect(labels).toEqual(["Кратко", "Чанки", "LLM", "Статус"]);
+
+    fireEvent.click(within(group).getByRole("button", { name: "Чанки" }));
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        method: "setNotifySettings",
+        input: { replyMode: "chunks" },
+      });
+    });
+
+    fireEvent.click(within(group).getByRole("button", { name: "LLM" }));
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        method: "setNotifySettings",
+        input: { replyMode: "llm" },
+      });
+    });
+  });
+
+  it("Popover скрывает оффлайн-Станции и пишет, если онлайн нет", async () => {
+    renderSlot({ component: AliceComposerNotifyButton }, {}, {
+      composer: threadComposer,
+      rpc: {
+        getThreadNotifyStates: () => ({
+          ...notifyStatesResponse(),
+          stations: threadNotifyStations.filter((item) => !item.online),
+        }),
+      } as never,
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Озвучка на Алисе" }),
+    );
+    expect(
+      await screen.findByText("Нет доступных онлайн-Станций"),
+    ).toBeTruthy();
+    const options = screen.getAllByRole("option");
+    expect(options).toHaveLength(1);
+    expect(options[0]?.textContent).toContain("Выкл");
+  });
+
+  it("настройки показывают поля LLM и сохраняют их", async () => {
+    const calls: Partial<NotifySettings>[] = [];
+    let notifyState: NotifySettings = { ...EMPTY_NOTIFY };
+    renderSlot(settingsSection, {}, {
+      rpc: {
+        getStatus: () => ({
+          configured: true,
+          providerId: "yandex-official",
+          pollIntervalSec: 15,
+          showOtherDevices: true,
+          hideOfflineDevices: true,
+          hideSensors: true,
+          quasarConfigured: true,
+          quasarRealtime: true,
+          glagolLocal: true,
+        }),
+        getStations: () => ({
+          quasarConfigured: true,
+          realtimeConnected: false,
+          stations: [station],
+          notify: EMPTY_NOTIFY,
+          error: null,
+        }),
+        setNotifySettings: (input: Partial<NotifySettings>) => {
+          calls.push(input);
+          notifyState = { ...notifyState, ...input };
+          return { ok: true, notify: notifyState };
+        },
+      } as never,
+    });
+
+    await screen.findByLabelText("Что озвучивать в ответе");
+    expect(screen.queryByLabelText("LLM Base URL")).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Что озвучивать в ответе"), {
+      target: { value: "llm" },
+    });
+    await waitFor(() => {
+      expect(calls).toContainEqual({ replyMode: "llm" });
+    });
+
+    const baseUrl = await screen.findByLabelText("LLM Base URL");
+    const model = await screen.findByLabelText("LLM Модель");
+    fireEvent.change(baseUrl, { target: { value: "https://llm.example.com/v1" } });
+    fireEvent.blur(baseUrl);
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        llmBaseUrl: "https://llm.example.com/v1",
+        llmModel: "",
+      });
+    });
+
+    fireEvent.change(model, { target: { value: "model-1" } });
+    fireEvent.blur(model);
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        llmBaseUrl: "https://llm.example.com/v1",
+        llmModel: "model-1",
+      });
+    });
+  });
+
+  it("селект настроек не показывает оффлайн-Станции", async () => {
+    renderSlot(settingsSection, {}, {
+      rpc: {
+        getStatus: () => ({
+          configured: true,
+          providerId: "yandex-official",
+          pollIntervalSec: 15,
+          showOtherDevices: true,
+          hideOfflineDevices: true,
+          hideSensors: true,
+          quasarConfigured: true,
+          quasarRealtime: true,
+          glagolLocal: true,
+        }),
+        getStations: () => ({
+          quasarConfigured: true,
+          realtimeConnected: false,
+          stations: [
+            station,
+            { ...station, id: "iot-station-2", name: "Колонка в спальне", online: false },
+          ],
+          notify: EMPTY_NOTIFY,
+          error: null,
+        }),
+      } as never,
+    });
+
+    const select = await screen.findByLabelText("Станция для уведомлений");
+    expect(within(select).queryByText(/Колонка в спальне/)).toBeNull();
+    expect(within(select).getByText(/Станция на кухне/)).toBeTruthy();
   });
 
   it("действие сообщения скрыто для пользователя и незавершённого ответа", async () => {

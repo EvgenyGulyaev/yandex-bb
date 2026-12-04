@@ -234,6 +234,8 @@ async function load(options: {
   quasarDiscover?: () => Promise<
     { deviceId: string; platform: string; host: string; port: number }[]
   >;
+  llmFetch?: typeof fetch;
+  quasarDelay?: (ms: number, signal?: AbortSignal) => Promise<void>;
 } = {}): Promise<{ host: FakePluginHost; calls: RecordedCall[] }> {
   const mock = options.fetch ?? mockFetch();
   const host = createFakePluginHost({
@@ -255,6 +257,12 @@ async function load(options: {
     ...(options.quasarDiscover === undefined
       ? {}
       : { quasarDiscoverImpl: options.quasarDiscover }),
+    ...(options.llmFetch === undefined
+      ? {}
+      : { llmFetchImpl: options.llmFetch }),
+    ...(options.quasarDelay === undefined
+      ? {}
+      : { quasarDelayImpl: options.quasarDelay }),
   })(host.bb);
   return { host, calls: mock.calls };
 }
@@ -1020,6 +1028,9 @@ describe("Quasar-слой", () => {
         onInteraction: false,
         scope: "selected",
         replyMode: "summary",
+        llmBaseUrl: "",
+        llmModel: "",
+        llmConfigured: false,
       },
       error: null,
     });
@@ -1361,6 +1372,9 @@ describe("Quasar-слой", () => {
         onInteraction: true,
         scope: "selected",
         replyMode: "summary",
+        llmBaseUrl: "",
+        llmModel: "",
+        llmConfigured: false,
       },
     });
 
@@ -1374,6 +1388,9 @@ describe("Quasar-слой", () => {
       onInteraction: true,
       scope: "selected",
       replyMode: "summary",
+      llmBaseUrl: "",
+      llmModel: "",
+      llmConfigured: false,
     });
   });
 });
@@ -1463,7 +1480,7 @@ describe("голосовые уведомления тредов", () => {
       lastAssistantText: "## Отчёт\nВсё готово.",
     });
     expect(ttsCalls(quasar.calls)).toEqual([
-      { deviceId: "iot-station-1", text: "Работа. Отчёт. Всё готово." },
+      { deviceId: "iot-station-1", text: "Отчёт. Всё готово." },
     ]);
 
     await host.harness.behavior.emitThreadEvent("thread.idle", {
@@ -1498,7 +1515,7 @@ describe("голосовые уведомления тредов", () => {
     });
 
     expect(ttsCalls(quasar.calls)).toEqual([
-      { deviceId: "iot-station-2", text: "Кухня. Свет включён." },
+      { deviceId: "iot-station-2", text: "Свет включён." },
     ]);
   });
 
@@ -1578,6 +1595,161 @@ describe("голосовые уведомления тредов", () => {
     ]);
   });
 
+  it("в режиме summary шлёт фразу не длиннее 100 символов", async () => {
+    const quasar = mockQuasarFetch();
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+        notifyReplyMode: "summary",
+      },
+      quasarFetch: quasar,
+    });
+
+    await host.harness.behavior.callRpc("setThreadNotify", {
+      threadId: "thr-long",
+      enabled: true,
+    });
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-long", title: "Долгая работа" }),
+      lastAssistantText: "Очень длинный ответ ассистента. ".repeat(20),
+    });
+
+    const calls = ttsCalls(quasar.calls);
+    expect(calls).toHaveLength(1);
+    for (const call of calls) {
+      expect(call.deviceId).toBe("iot-station-1");
+      expect(call.text.length).toBeGreaterThan(0);
+      expect(call.text.length).toBeLessThanOrEqual(100);
+    }
+  });
+
+  it("в режиме chunks шлёт 2–3 фразы по 100 символов", async () => {
+    const quasar = mockQuasarFetch();
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+        notifyReplyMode: "chunks",
+      },
+      quasarFetch: quasar,
+      quasarDelay: async () => {},
+    });
+
+    await host.harness.behavior.callRpc("setThreadNotify", {
+      threadId: "thr-chunks",
+      enabled: true,
+    });
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-chunks", title: "Чанки" }),
+      lastAssistantText: [
+        "Первое предложение про свет в кухне и коридоре.",
+        "Второе предложение про розетки и телевизор.",
+        "Третье предложение про сценарии утром.",
+      ].join(" "),
+    });
+
+    const calls = ttsCalls(quasar.calls);
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+    expect(calls.length).toBeLessThanOrEqual(3);
+    for (const call of calls) {
+      expect(call.text.length).toBeLessThanOrEqual(100);
+    }
+  });
+
+  it("в режиме llm озвучивает выжимку через llmFetchImpl", async () => {
+    const quasar = mockQuasarFetch();
+    const llmCalls: unknown[] = [];
+    const llmFetch = (async (url: string, init?: RequestInit) => {
+      llmCalls.push({ url, init });
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: "Свет включён, розетки работают" } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+        notifyReplyMode: "llm",
+        notifyLlmBaseUrl: "https://llm.example.com/v1",
+        notifyLlmModel: "model-1",
+        notifyLlmApiKey: "llm-secret-key",
+      },
+      quasarFetch: quasar,
+      llmFetch,
+    });
+
+    await host.harness.behavior.callRpc("setThreadNotify", {
+      threadId: "thr-llm",
+      enabled: true,
+    });
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-llm", title: "Выжимка" }),
+      lastAssistantText: "Очень длинный ответ ассистента про свет. ".repeat(10),
+    });
+
+    expect(llmCalls).toHaveLength(1);
+    expect((llmCalls[0] as { url: string }).url).toBe(
+      "https://llm.example.com/v1/chat/completions",
+    );
+    expect(ttsCalls(quasar.calls)).toEqual([
+      {
+        deviceId: "iot-station-1",
+        text: "Свет включён, розетки работают.",
+      },
+    ]);
+
+    const exposed = JSON.stringify([
+      await host.harness.behavior.callRpc("getStations"),
+      await host.harness.behavior.callRpc("getThreadNotifyStates", {
+        threadIds: ["thr-llm"],
+      }),
+      host.harness.inspection.logEntries,
+    ]);
+    expect(exposed).not.toContain("llm-secret-key");
+    expect(exposed).toContain("llmConfigured");
+  });
+
+  it("в режиме llm при падении LLM мягко откатывается на summary", async () => {
+    const quasar = mockQuasarFetch();
+    const llmFetch = (async () =>
+      new Response("boom", { status: 500 })) as unknown as typeof fetch;
+
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+        notifyReplyMode: "llm",
+        notifyLlmBaseUrl: "https://llm.example.com/v1",
+        notifyLlmModel: "model-1",
+      },
+      quasarFetch: quasar,
+      llmFetch,
+    });
+
+    await host.harness.behavior.callRpc("setThreadNotify", {
+      threadId: "thr-llm-fail",
+      enabled: true,
+    });
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-llm-fail", title: "Фолбэк" }),
+      lastAssistantText: "Очень длинный ответ ассистента про свет. ".repeat(10),
+    });
+
+    const calls = ttsCalls(quasar.calls);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.text.length).toBeGreaterThan(0);
+    expect(calls[0]?.text.length).toBeLessThanOrEqual(100);
+  });
+
   it("thread.deleted удаляет подписку треда из KV", async () => {
     const quasar = mockQuasarFetch();
     const { host } = await load({
@@ -1623,6 +1795,9 @@ describe("голосовые уведомления тредов", () => {
         onInteraction: false,
         scope: "selected",
         replyMode: "summary",
+        llmBaseUrl: "",
+        llmModel: "",
+        llmConfigured: false,
       },
       stations: [],
       states: { "thr-a": { enabled: false, stationId: null } },

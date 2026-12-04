@@ -809,7 +809,7 @@ describe("QuasarCloudClient", () => {
     );
   });
 
-  it("обрезает слишком длинный текст до 300 символов", async () => {
+  it("обрезает слишком длинный текст до 100 символов", async () => {
     const puts: string[] = [];
     const client = new QuasarCloudClient({
       session: stubSession((method, url, body) => {
@@ -847,7 +847,108 @@ describe("QuasarCloudClient", () => {
       }),
     });
     await client.say("q1", "я".repeat(400));
-    expect(puts.at(-1)).toHaveLength(300);
+    expect(puts.at(-1)).toHaveLength(100);
+  });
+
+  it("sayChunks озвучивает 2 чанка с паузой между ними", async () => {
+    const texts: string[] = [];
+    const delays: number[] = [];
+    const client = new QuasarCloudClient({
+      session: stubSession((method, url, body) => {
+        if (method === "GET" && url.endsWith("/m/user/scenarios")) {
+          return {
+            status: "ok",
+            scenarios: [
+              { id: "scn-1", triggers: [{ value: encodeSpeakerTrigger("q1") }] },
+            ],
+          };
+        }
+        if (method === "PUT") {
+          const parsed = body as {
+            steps: {
+              parameters: {
+                items: {
+                  value: {
+                    capabilities: {
+                      state: { value: { text: string } };
+                    }[];
+                  };
+                }[];
+              };
+            }[];
+          };
+          texts.push(
+            parsed.steps[0]?.parameters.items[0]?.value.capabilities[0]?.state
+              .value.text ?? "",
+          );
+        }
+        return { status: "ok" };
+      }),
+      delayImpl: async (ms) => {
+        delays.push(ms);
+      },
+    });
+
+    await client.sayChunks("q1", ["Первый чанк.", "Второй чанк."]);
+    expect(texts).toEqual(["Первый чанк.", "Второй чанк."]);
+    expect(delays).toHaveLength(1);
+    expect(delays[0]).toBeGreaterThanOrEqual(2_000);
+  });
+
+  it("sayChunks прерывается по AbortSignal", async () => {
+    const texts: string[] = [];
+    const controller = new AbortController();
+    const client = new QuasarCloudClient({
+      session: stubSession((method, url, body) => {
+        if (method === "GET" && url.endsWith("/m/user/scenarios")) {
+          return {
+            status: "ok",
+            scenarios: [
+              { id: "scn-1", triggers: [{ value: encodeSpeakerTrigger("q1") }] },
+            ],
+          };
+        }
+        if (method === "PUT") {
+          const parsed = body as {
+            steps: {
+              parameters: {
+                items: {
+                  value: {
+                    capabilities: {
+                      state: { value: { text: string } };
+                    }[];
+                  };
+                }[];
+              };
+            }[];
+          };
+          texts.push(
+            parsed.steps[0]?.parameters.items[0]?.value.capabilities[0]?.state
+              .value.text ?? "",
+          );
+        }
+        return { status: "ok" };
+      }),
+      delayImpl: async () => {
+        controller.abort();
+      },
+    });
+
+    await client.sayChunks(
+      "q1",
+      ["Первый чанк.", "Второй чанк.", "Третий чанк."],
+      controller.signal,
+    );
+    expect(texts).toEqual(["Первый чанк."]);
+  });
+
+  it("sayChunks без текста бросает ошибку", async () => {
+    const client = new QuasarCloudClient({
+      session: stubSession(() => ({ status: "ok" })),
+    });
+    await expect(client.sayChunks("q1", ["  ", ""])).rejects.toThrow(
+      "Текст для озвучивания пуст.",
+    );
   });
 });
 

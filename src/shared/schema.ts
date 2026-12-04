@@ -254,7 +254,12 @@ export const notifyScopeSchema = z.enum(["selected", "all"]);
 
 export type NotifyScope = z.infer<typeof notifyScopeSchema>;
 
-export const notifyReplyModeSchema = z.enum(["summary", "status"]);
+export const notifyReplyModeSchema = z.enum([
+  "summary",
+  "chunks",
+  "llm",
+  "status",
+]);
 
 export type NotifyReplyMode = z.infer<typeof notifyReplyModeSchema>;
 
@@ -265,6 +270,9 @@ export const notifySettingsSchema = z.object({
   onInteraction: z.boolean(),
   scope: notifyScopeSchema.default("selected"),
   replyMode: notifyReplyModeSchema.default("summary"),
+  llmBaseUrl: z.string().default(""),
+  llmModel: z.string().default(""),
+  llmConfigured: z.boolean().default(false),
 });
 
 export type NotifySettings = z.infer<typeof notifySettingsSchema>;

@@ -1,10 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
+  MAX_ALICE_TTS_LENGTH,
   cleanMarkdownForSpeech,
   cleanThreadTitle,
+  estimateSpeechDurationMs,
   formatMessageSpeech,
   formatThreadIdleSpeech,
+  formatThreadStatusSpeech,
+  splitTextIntoSpeechChunks,
 } from "../src/quasar/speech-format";
+
+describe("лимиты озвучки", () => {
+  it("лимит Quasar v4 — 100 символов", () => {
+    expect(MAX_ALICE_TTS_LENGTH).toBe(100);
+  });
+});
 
 describe("cleanThreadTitle", () => {
   it("убирает markdown и обрезает длинный заголовок", () => {
@@ -89,14 +99,14 @@ describe("formatThreadIdleSpeech", () => {
     ).toBe("Тред Проверка завершён");
   });
 
-  it("в режиме summary добавляет краткий ответ", () => {
+  it("в режиме summary озвучивает сам ответ без префикса заголовка", () => {
     expect(
       formatThreadIdleSpeech({
         threadTitle: "Задача",
         lastAssistantText: "## Готово\nВсё проверено.",
         mode: "summary",
       }),
-    ).toBe("Задача. Готово. Всё проверено.");
+    ).toBe("Готово. Всё проверено.");
   });
 
   it("возвращает статус, если в ответе только код", () => {
@@ -109,14 +119,94 @@ describe("formatThreadIdleSpeech", () => {
     ).toBe("Тред Задача завершён");
   });
 
-  it("ограничивает общую длину 260 символами", () => {
+  it("ограничивает длину ответа 100 символами", () => {
     const text = "Очень длинное предложение без знаков препинания ".repeat(20);
     const result = formatThreadIdleSpeech({
       threadTitle: "Очень длинный заголовок треда для проверки ограничения",
       lastAssistantText: text,
       mode: "summary",
     });
-    expect(result.length).toBeLessThanOrEqual(260);
+    expect(result.length).toBeLessThanOrEqual(MAX_ALICE_TTS_LENGTH);
+  });
+
+  it("фолбэк статуса тоже укладывается в 100 символов", () => {
+    const result = formatThreadIdleSpeech({
+      threadTitle: "Заголовок треда который точно длиннее ста символов вместе с фразой статуса озвучки",
+      lastAssistantText: null,
+      mode: "summary",
+    });
+    expect(result.length).toBeLessThanOrEqual(MAX_ALICE_TTS_LENGTH);
+    expect(result.startsWith("Тред ")).toBe(true);
+  });
+});
+
+describe("formatThreadStatusSpeech", () => {
+  it("строит фразы для idle, failed и interaction", () => {
+    expect(formatThreadStatusSpeech("idle", "Работа")).toBe(
+      "Тред Работа завершён",
+    );
+    expect(formatThreadStatusSpeech("failed", "Работа")).toBe(
+      "Ошибка в треде Работа",
+    );
+    expect(formatThreadStatusSpeech("interaction", "Работа")).toBe(
+      "Тред Работа ждёт вашего ответа",
+    );
+    expect(formatThreadStatusSpeech("idle", null)).toBe("Тред завершён");
+  });
+
+  it("всегда укладывается в 100 символов даже с очень длинным названием", () => {
+    const longTitle = "Очень длинное название треда ".repeat(10);
+    for (const kind of ["idle", "failed", "interaction"] as const) {
+      const result = formatThreadStatusSpeech(kind, longTitle);
+      expect(result.length).toBeLessThanOrEqual(MAX_ALICE_TTS_LENGTH);
+    }
+  });
+});
+
+describe("splitTextIntoSpeechChunks", () => {
+  it("короткий текст отдаёт одним чанком", () => {
+    expect(splitTextIntoSpeechChunks("Свет включён.")).toEqual([
+      "Свет включён.",
+    ]);
+  });
+
+  it("длинный текст режет на 2–3 чанка не длиннее 100 символов", () => {
+    const text = [
+      "Первое предложение про включённый свет в кухне и коридоре.",
+      "Второе предложение про розетки и выключенный телевизор.",
+      "Третье предложение про сценарии и утренний будильник.",
+      "Четвёртое предложение лишнее и не должно попасть в озвучку.",
+    ].join(" ");
+    const chunks = splitTextIntoSpeechChunks(text);
+    expect(chunks.length).toBeGreaterThanOrEqual(2);
+    expect(chunks.length).toBeLessThanOrEqual(3);
+    for (const chunk of chunks) {
+      expect(chunk.length).toBeGreaterThan(0);
+      expect(chunk.length).toBeLessThanOrEqual(100);
+    }
+    expect(chunks.join(" ").length).toBeLessThanOrEqual(280);
+  });
+
+  it("режет одно сверхдлинное предложение по границе слова", () => {
+    const chunks = splitTextIntoSpeechChunks("слово ".repeat(60).trim());
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      expect(chunk.length).toBeLessThanOrEqual(100);
+    }
+  });
+
+  it("текст только из кода даёт пустой список", () => {
+    expect(splitTextIntoSpeechChunks("```ts\nconst value = 1;\n```")).toEqual(
+      [],
+    );
+  });
+});
+
+describe("estimateSpeechDurationMs", () => {
+  it("держит паузу в разумных границах", () => {
+    expect(estimateSpeechDurationMs("")).toBe(2_000);
+    expect(estimateSpeechDurationMs("я".repeat(100))).toBe(8_000);
+    expect(estimateSpeechDurationMs("я".repeat(500))).toBe(9_000);
   });
 });
 

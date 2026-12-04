@@ -89,7 +89,26 @@ const EMPTY_NOTIFY: NotifySettings = {
   onInteraction: false,
   scope: "selected",
   replyMode: "summary",
+  llmBaseUrl: "",
+  llmModel: "",
+  llmConfigured: false,
 };
+
+const REPLY_MODE_LABELS: Record<NotifyReplyMode, string> = {
+  summary: "Кратко",
+  chunks: "Чанки",
+  llm: "LLM",
+  status: "Статус",
+};
+
+const REPLY_MODE_TITLES: Record<NotifyReplyMode, string> = {
+  summary: "Обрезка до 100 символов (0 токенов)",
+  chunks: "Несколько кусков по 100 символов, до ~280 (0 токенов)",
+  llm: "LLM-выжимка в 1 фразу до 100 символов",
+  status: "Только статус треда",
+};
+
+const REPLY_MODES: NotifyReplyMode[] = ["summary", "chunks", "llm", "status"];
 
 export interface ThreadNotifyData {
   quasarConfigured: boolean;
@@ -427,6 +446,9 @@ export function AliceStationPickerContent({
   const activeStationId = enabled
     ? (state?.stationId ?? (data.notify.stationId || null))
     : null;
+  const onlineStations = sortStationsForPicker(
+    data.stations.filter((item) => item.online),
+  );
 
   const options: StationPickerOption[] = [
     {
@@ -436,7 +458,7 @@ export function AliceStationPickerContent({
       description: "Не озвучивать этот тред",
       selected: !enabled,
     },
-    ...sortStationsForPicker(data.stations).map((item) => ({
+    ...onlineStations.map((item) => ({
       kind: "station" as const,
       id: item.id,
       station: item,
@@ -613,9 +635,9 @@ export function AliceStationPickerContent({
             )}
           </button>
         ))}
-        {data.stations.length === 0 ? (
+        {onlineStations.length === 0 ? (
           <p className="px-2 py-1 text-[11px] text-muted-foreground">
-            Станции не найдены
+            Нет доступных онлайн-Станций
           </p>
         ) : null}
       </div>
@@ -629,22 +651,18 @@ export function AliceStationPickerContent({
           aria-label="Формат озвучки"
           className="flex items-center gap-0.5 rounded-md bg-muted/60 p-0.5"
         >
-          <button
-            type="button"
-            aria-pressed={data.notify.replyMode === "summary"}
-            className={replyModeClass(data.notify.replyMode === "summary")}
-            onClick={() => void data.setReplyMode("summary")}
-          >
-            Ответ
-          </button>
-          <button
-            type="button"
-            aria-pressed={data.notify.replyMode === "status"}
-            className={replyModeClass(data.notify.replyMode === "status")}
-            onClick={() => void data.setReplyMode("status")}
-          >
-            Статус
-          </button>
+          {REPLY_MODES.map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              aria-pressed={data.notify.replyMode === mode}
+              title={REPLY_MODE_TITLES[mode]}
+              className={replyModeClass(data.notify.replyMode === mode)}
+              onClick={() => void data.setReplyMode(mode)}
+            >
+              {REPLY_MODE_LABELS[mode]}
+            </button>
+          ))}
         </div>
       </div>
     </div>
@@ -704,19 +722,22 @@ export const aliceMenuThreadAction: PluginThreadActionRegistration<ThreadNotifyD
         const defaultStation = data.stations.find(
           (candidate) => candidate.id === data.notify.stationId,
         );
-        items.push({
-          id: "default",
-          label: `По умолчанию (${defaultStation?.name ?? data.notify.stationId})`,
-          selected: enabled && stateStationId === data.notify.stationId,
-        });
+        // Скрываем дефолтную Станцию из выбора, если она оффлайн.
+        if (defaultStation === undefined || defaultStation.online) {
+          items.push({
+            id: "default",
+            label: `По умолчанию (${defaultStation?.name ?? data.notify.stationId})`,
+            selected: enabled && stateStationId === data.notify.stationId,
+          });
+        }
       }
-      for (const station of data.stations) {
+      for (const station of data.stations.filter((item) => item.online)) {
         const label = station.roomName
           ? `${station.name} · ${station.roomName}`
           : station.name;
         items.push({
           id: `station:${station.id}`,
-          label: station.online ? label : `${label} · оффлайн`,
+          label,
           selected:
             enabled &&
             stateStationId === station.id &&

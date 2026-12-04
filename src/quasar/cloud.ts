@@ -1,3 +1,4 @@
+import { estimateSpeechDurationMs } from "./speech-format";
 import { QuasarHttpError, type QuasarSession } from "./session";
 
 const DEVICES_URL = "https://iot.quasar.yandex.ru/m/v3/user/devices";
@@ -5,7 +6,7 @@ const DEVICE_CONFIG_URL = "https://iot.quasar.yandex.ru/m/user/devices";
 const SCENARIOS_URL = "https://iot.quasar.yandex.ru/m/user/scenarios";
 const SCENARIOS_V4_URL = "https://iot.quasar.yandex.ru/m/v4/user/scenarios";
 const SPEAKERS_ONLINE_STATS_URL = "https://quasar.yandex.ru/devices_online_stats";
-const MAX_TTS_LENGTH = 300;
+const MAX_TTS_LENGTH = 100;
 const SMART_SPEAKER_TYPE_PREFIX = "devices.types.smart_speaker";
 const TTS_PLACEHOLDER_CAPABILITY: Record<string, unknown> = {
   type: "devices.capabilities.quasar",
@@ -46,14 +47,20 @@ export type PlayerAction = "play" | "pause" | "next" | "prev" | "volume";
 
 export interface QuasarCloudClientOptions {
   session: QuasarSession;
+  delayImpl?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
 export class QuasarCloudClient {
   private readonly session: QuasarSession;
+  private readonly delayImpl: (
+    ms: number,
+    signal?: AbortSignal,
+  ) => Promise<void>;
   private readonly scenarioIds = new Map<string, string>();
 
   constructor(options: QuasarCloudClientOptions) {
     this.session = options.session;
+    this.delayImpl = options.delayImpl ?? abortableDelay;
   }
 
   async fetchDevicesAndUpdatesUrl(
@@ -302,6 +309,27 @@ export class QuasarCloudClient {
     );
   }
 
+  async sayChunks(
+    deviceId: string,
+    chunks: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const prepared = chunks
+      .map((chunk) => chunk.trim().slice(0, MAX_TTS_LENGTH))
+      .filter((chunk) => chunk !== "");
+    if (prepared.length === 0) throw new Error("Текст для озвучивания пуст.");
+    for (let index = 0; index < prepared.length; index += 1) {
+      if (signal?.aborted === true) return;
+      await this.say(deviceId, prepared[index] ?? "", signal);
+      if (index < prepared.length - 1) {
+        await this.delayImpl(
+          estimateSpeechDurationMs(prepared[index] ?? ""),
+          signal,
+        );
+      }
+    }
+  }
+
   async sendTextCommand(
     deviceId: string,
     phrase: string,
@@ -496,4 +524,17 @@ function asArray(value: unknown): unknown[] {
 
 function asString(value: unknown): string | null {
   return typeof value === "string" ? value : null;
+}
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted === true) return Promise.resolve();
+  return new Promise((resolve) => {
+    const finish = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, Math.max(0, ms));
+    signal?.addEventListener("abort", finish, { once: true });
+  });
 }
