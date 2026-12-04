@@ -11,7 +11,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { RenderedSlot } from "@get-bb/plugin-sdk/testing/app";
 import { experimental_makeActionContext } from "@get-bb/plugin-sdk/testing";
-import { useComposer } from "@get-bb/plugin-sdk/app";
 import type {
   ExperimentalMessageAction,
   PluginComposerApi,
@@ -27,9 +26,7 @@ import type {
   SmartHomeStation,
 } from "../src/shared/schema";
 import {
-  ALICE_STATION_PICKER_POPUP_ID,
   AliceComposerNotifyButton,
-  AliceStationPickerPopup,
   aliceHeaderThreadAction,
   aliceMenuThreadAction,
   aliceSpeakMessageAction,
@@ -1523,37 +1520,14 @@ function ThreadActionProbe<Data>({
   return <div data-testid="thread-action">{item ? item.label : "hidden"}</div>;
 }
 
-/**
- * Оборачивает кнопку и попап Станции, чтобы подсмотреть `useComposer()`
- * изнутри и шпионить за открытием/закрытием попапа хостом.
- */
-function ComposerPopupProbe({ openResult = false }: { openResult?: boolean }) {
-  const composer = useComposer();
-  capturedComposer.composer = composer;
-  capturedComposer.openResult = openResult;
-  return (
-    <>
-      <AliceComposerNotifyButton />
-      <AliceStationPickerPopup />
-    </>
-  );
-}
-
-const capturedComposer: {
-  composer: PluginComposerApi | null;
-  openResult: boolean;
-} = { composer: null, openResult: false };
-
-function setupComposerPopupSpies() {
-  const composer = capturedComposer.composer;
-  if (composer === null) throw new Error("useComposer() не замонтирован");
-  return {
-    closePopup: vi.spyOn(composer, "experimental_closePopup"),
-    openPopup: vi
-      .spyOn(composer, "experimental_openPopup")
-      .mockReturnValue(capturedComposer.openResult),
-  };
-}
+const threadComposer = {
+  scope: {
+    kind: "thread" as const,
+    threadId: "thr-voice",
+    projectId: "project-test",
+    environmentId: null,
+  },
+};
 
 function MessageActionProbe({
   message,
@@ -1605,14 +1579,7 @@ describe("слоты голосовых уведомлений", () => {
     );
     expect(composer?.scopes).toEqual(["thread"]);
     expect(composer?.actions?.[0]?.component).toBe(AliceComposerNotifyButton);
-    expect(composer?.experimental_popups).toHaveLength(1);
-    expect(composer?.experimental_popups?.[0]?.id).toBe(
-      ALICE_STATION_PICKER_POPUP_ID,
-    );
-    expect(composer?.experimental_popups?.[0]?.label).toBe("Алиса для треда");
-    expect(composer?.experimental_popups?.[0]?.component).toBe(
-      AliceStationPickerPopup,
-    );
+    expect(composer?.experimental_popups).toBeUndefined();
   });
 
   it("сокращает название Станции для шапки треда", () => {
@@ -1637,13 +1604,11 @@ describe("слоты голосовых уведомлений", () => {
   it("заголовочная кнопка показывает закреплённую Станцию и открывает попап", async () => {
     const calls: unknown[] = [];
     const captured: { current: PluginThreadAction | null } = { current: null };
-    const openPopup = vi.fn(() => true);
     renderSlot(
       { component: ThreadActionProbe },
       {
         registration: aliceHeaderThreadAction,
         target: threadTarget("thr-voice"),
-        composer: { experimental_openPopup: openPopup } as Partial<PluginComposerApi>,
         onItem: (value: PluginThreadAction | null) => {
           captured.current = value;
         },
@@ -1679,10 +1644,77 @@ describe("слоты голосовых уведомлений", () => {
     expect(captured.current?.detail).toContain("Станция на кухне");
     expect(captured.current?.detail).toContain("сменить Станцию");
 
+    // Без смонтированной кнопки композера — фолбэк на toggleThread.
     await act(async () => {
       await captured.current?.run({ requestRename: () => {} });
     });
-    expect(openPopup).toHaveBeenCalledWith(ALICE_STATION_PICKER_POPUP_ID);
+    await waitFor(() => {
+      expect(calls).toContainEqual({ threadId: "thr-voice", enabled: false });
+    });
+  });
+
+  it("заголовочная кнопка открывает компактный Popover у кнопки «Я»", async () => {
+    const calls: unknown[] = [];
+    const captured: { current: PluginThreadAction | null } = { current: null };
+    renderSlot(
+      {
+        component: () => (
+          <>
+            <ThreadActionProbe
+              registration={aliceHeaderThreadAction}
+              target={threadTarget("thr-voice")}
+              onItem={(value: PluginThreadAction | null) => {
+                captured.current = value;
+              }}
+            />
+            <AliceComposerNotifyButton />
+          </>
+        ),
+      },
+      {},
+      {
+        composer: { scope: threadComposer.scope },
+        rpc: {
+          getThreadNotifyStates: () =>
+            notifyStatesResponse({
+              states: {
+                "thr-voice": { enabled: true, stationId: "iot-station-1" },
+              },
+            }),
+          setThreadNotify: (input: {
+            threadId: string;
+            enabled: boolean;
+            stationId?: string;
+          }) => {
+            calls.push(input);
+            return {
+              ok: true,
+              threadId: input.threadId,
+              enabled: input.enabled,
+              stationId: input.stationId ?? "iot-station-1",
+            };
+          },
+        } as never,
+      },
+    );
+
+    await waitFor(() => {
+      expect(captured.current?.label).toBe("Алиса · Кухня");
+    });
+    expect(
+      screen.queryByRole("listbox", { name: "Станция для озвучки треда" }),
+    ).toBeNull();
+
+    await act(async () => {
+      await captured.current?.run({ requestRename: () => {} });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("listbox", { name: "Станция для озвучки треда" }),
+      ).toBeTruthy();
+    });
+    // Открыли попап без прямого setThreadNotify.
     expect(calls).toEqual([]);
   });
 
@@ -1808,17 +1840,10 @@ describe("слоты голосовых уведомлений", () => {
     });
   });
 
-  it("кнопка композера скрыта без Quasar и вызывает setThreadNotify", async () => {
+  it("кнопка композера скрыта без Quasar и открывает Popover", async () => {
     const calls: unknown[] = [];
     const baseOptions = {
-      composer: {
-        scope: {
-          kind: "thread" as const,
-          threadId: "thr-voice",
-          projectId: "project-test",
-          environmentId: null,
-        },
-      },
+      composer: threadComposer,
       rpc: {
         getThreadNotifyStates: () =>
           notifyStatesResponse({
@@ -1853,11 +1878,11 @@ describe("слоты голосовых уведомлений", () => {
 
     fireEvent.click(button);
     await waitFor(() => {
-      expect(calls).toContainEqual({
-        threadId: "thr-voice",
-        enabled: false,
-      });
+      expect(
+        screen.getByRole("listbox", { name: "Станция для озвучки треда" }),
+      ).toBeTruthy();
     });
+    expect(calls).toEqual([]);
 
     cleanup();
     renderSlot({ component: AliceComposerNotifyButton }, {}, {
@@ -1874,61 +1899,10 @@ describe("слоты голосовых уведомлений", () => {
     });
   });
 
-  it("кнопка композера сначала открывает попап Станции", async () => {
-    const calls: unknown[] = [];
-    renderSlot({ component: ComposerPopupProbe }, { openResult: true }, {
-      composer: {
-        scope: {
-          kind: "thread" as const,
-          threadId: "thr-voice",
-          projectId: "project-test",
-          environmentId: null,
-        },
-      },
-      rpc: {
-        getThreadNotifyStates: () =>
-          notifyStatesResponse({
-            states: {
-              "thr-voice": { enabled: true, stationId: "iot-station-1" },
-            },
-          }),
-        setThreadNotify: (input: {
-          threadId: string;
-          enabled: boolean;
-          stationId?: string;
-        }) => {
-          calls.push(input);
-          return {
-            ok: true,
-            threadId: input.threadId,
-            enabled: input.enabled,
-            stationId: input.stationId ?? "iot-station-1",
-          };
-        },
-      } as never,
-    });
-
-    await screen.findByRole("button", { name: "Озвучка на Алисе" });
-    const { openPopup } = setupComposerPopupSpies();
-
-    fireEvent.click(screen.getByRole("button", { name: "Озвучка на Алисе" }));
-    await waitFor(() => {
-      expect(openPopup).toHaveBeenCalledWith(ALICE_STATION_PICKER_POPUP_ID);
-    });
-    expect(calls).toEqual([]);
-  });
-
-  it("попап Станции показывает список и выбирает Станцию", async () => {
+  it("Popover показывает список и выбирает Станцию", async () => {
     const calls: Array<{ method: string; input: unknown }> = [];
-    renderSlot({ component: ComposerPopupProbe }, {}, {
-      composer: {
-        scope: {
-          kind: "thread" as const,
-          threadId: "thr-voice",
-          projectId: "project-test",
-          environmentId: null,
-        },
-      },
+    renderSlot({ component: AliceComposerNotifyButton }, {}, {
+      composer: threadComposer,
       rpc: {
         getThreadNotifyStates: () =>
           notifyStatesResponse({
@@ -1959,17 +1933,15 @@ describe("слоты голосовых уведомлений", () => {
       } as never,
     });
 
-    const { closePopup } = setupComposerPopupSpies();
-
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Озвучка на Алисе" }),
+    );
     expect(await screen.findByText("Озвучка этого треда")).toBeTruthy();
     expect(
       screen.getByRole("listbox", { name: "Станция для озвучки треда" }),
     ).toBeTruthy();
     expect(screen.getByRole("option", { name: /Выкл/ })).toBeTruthy();
-    await waitFor(() => {
-      expect(screen.getByRole("option", { name: /Станция на кухне/ })).toBeTruthy();
-    });
-    expect(screen.getByText("по умолчанию")).toBeTruthy();
+    expect(screen.getByText("по умолч.")).toBeTruthy();
 
     const options = screen.getAllByRole("option");
     expect(options[1]?.textContent).toContain("Станция на кухне");
@@ -1980,23 +1952,24 @@ describe("слоты голосовых уведомлений", () => {
     await waitFor(() => {
       expect(calls).toContainEqual({
         method: "setThreadNotify",
-        input: { threadId: "thr-voice", enabled: true, stationId: "iot-station-2" },
+        input: {
+          threadId: "thr-voice",
+          enabled: true,
+          stationId: "iot-station-2",
+        },
       });
     });
-    expect(closePopup).toHaveBeenCalled();
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("listbox", { name: "Станция для озвучки треда" }),
+      ).toBeNull();
+    });
   });
 
-  it("попап Станции выключает озвучку и переключает формат", async () => {
+  it("Popover выключает озвучку и переключает формат", async () => {
     const calls: Array<{ method: string; input: unknown }> = [];
-    renderSlot({ component: ComposerPopupProbe }, {}, {
-      composer: {
-        scope: {
-          kind: "thread" as const,
-          threadId: "thr-voice",
-          projectId: "project-test",
-          environmentId: null,
-        },
-      },
+    renderSlot({ component: AliceComposerNotifyButton }, {}, {
+      composer: threadComposer,
       rpc: {
         getThreadNotifyStates: () =>
           notifyStatesResponse({
@@ -2027,8 +2000,10 @@ describe("слоты голосовых уведомлений", () => {
       } as never,
     });
 
-    const { closePopup } = setupComposerPopupSpies();
-
+    const trigger = await screen.findByRole("button", {
+      name: "Озвучка на Алисе",
+    });
+    fireEvent.click(trigger);
     fireEvent.click(await screen.findByRole("option", { name: /Выкл/ }));
     await waitFor(() => {
       expect(calls).toContainEqual({
@@ -2036,10 +2011,15 @@ describe("слоты голосовых уведомлений", () => {
         input: { threadId: "thr-voice", enabled: false },
       });
     });
-    expect(closePopup).toHaveBeenCalled();
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("listbox", { name: "Станция для озвучки треда" }),
+      ).toBeNull();
+    });
 
+    fireEvent.click(trigger);
     fireEvent.click(
-      screen.getByRole("button", { name: "Статус", pressed: false }),
+      await screen.findByRole("button", { name: "Статус", pressed: false }),
     );
     await waitFor(() => {
       expect(calls).toContainEqual({
@@ -2049,17 +2029,10 @@ describe("слоты голосовых уведомлений", () => {
     });
   });
 
-  it("попап Станции выбирает пункт с клавиатуры", async () => {
+  it("Popover выбирает пункт с клавиатуры и закрывается по Escape", async () => {
     const calls: unknown[] = [];
-    renderSlot({ component: ComposerPopupProbe }, {}, {
-      composer: {
-        scope: {
-          kind: "thread" as const,
-          threadId: "thr-voice",
-          projectId: "project-test",
-          environmentId: null,
-        },
-      },
+    renderSlot({ component: AliceComposerNotifyButton }, {}, {
+      composer: threadComposer,
       rpc: {
         getThreadNotifyStates: () => notifyStatesResponse(),
         setThreadNotify: (input: {
@@ -2078,6 +2051,10 @@ describe("слоты голосовых уведомлений", () => {
       } as never,
     });
 
+    const trigger = await screen.findByRole("button", {
+      name: "Озвучка на Алисе",
+    });
+    fireEvent.click(trigger);
     const listbox = await screen.findByRole("listbox", {
       name: "Станция для озвучки треда",
     });
@@ -2090,6 +2067,22 @@ describe("слоты голосовых уведомлений", () => {
         enabled: true,
         stationId: "iot-station-1",
       });
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("listbox", { name: "Станция для озвучки треда" }),
+      ).toBeNull();
+    });
+
+    fireEvent.click(trigger);
+    const reopened = await screen.findByRole("listbox", {
+      name: "Станция для озвучки треда",
+    });
+    fireEvent.keyDown(reopened.parentElement!, { key: "Escape" });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("listbox", { name: "Станция для озвучки треда" }),
+      ).toBeNull();
     });
   });
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import * as Popover from "@radix-ui/react-popover";
 import { toast } from "sonner";
 import {
   experimental_THREAD_ACTION_GROUPS,
@@ -22,10 +23,20 @@ import type {
 } from "../shared/schema";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
+import { usePortalScopeProps } from "@/lib/portal-scope";
 
 const STATE_CHANGED = "state-changed";
 
-export const ALICE_STATION_PICKER_POPUP_ID = "alice-station-picker";
+type PickerListener = (threadId: string) => boolean;
+const pickerListeners = new Set<PickerListener>();
+
+export function requestOpenStationPicker(threadId: string): boolean {
+  let handled = false;
+  for (const listener of pickerListeners) {
+    if (listener(threadId)) handled = true;
+  }
+  return handled;
+}
 
 export function shortStationLabel(station: ThreadNotifyStation): string {
   const base = station.roomName?.trim() || station.name.trim();
@@ -313,6 +324,21 @@ export function AliceComposerNotifyButton() {
   const threadId =
     composer.scope.kind === "thread" ? composer.scope.threadId : null;
   const data = useThreadNotifyData(threadId === null ? [] : [threadId]);
+  const [open, setOpen] = useState(false);
+  const portalScopeProps = usePortalScopeProps();
+
+  useEffect(() => {
+    if (threadId === null) return undefined;
+    const listener: PickerListener = (targetThreadId) => {
+      if (targetThreadId !== threadId) return false;
+      setOpen(true);
+      return true;
+    };
+    pickerListeners.add(listener);
+    return () => {
+      pickerListeners.delete(listener);
+    };
+  }, [threadId]);
 
   if (threadId === null || !data.quasarConfigured) return null;
 
@@ -322,35 +348,49 @@ export function AliceComposerNotifyButton() {
     data.stations.find((candidate) => candidate.id === state?.stationId) ??
     data.stations.find((candidate) => candidate.id === data.notify.stationId);
 
-  const onClick = () => {
-    if (composer.experimental_openPopup(ALICE_STATION_PICKER_POPUP_ID)) return;
-    void data.toggleThread(threadId);
-  };
-
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon"
-      className={
-        enabled
-          ? "size-8 bg-primary/15 text-primary"
-          : "size-8 text-muted-foreground hover:text-foreground"
-      }
-      aria-label="Озвучка на Алисе"
-      aria-pressed={enabled}
-      title={
-        enabled && station !== undefined
-          ? stationTitle(station)
-          : enabled
-            ? "Озвучка на Алисе включена — нажмите, чтобы выбрать Станцию"
-            : "Выбрать Станцию Алисы для этого треда"
-      }
-      disabled={data.pendingIds.has(threadId)}
-      onClick={onClick}
-    >
-      <Icon name="alice-smart-home/yandex" className="size-4" />
-    </Button>
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className={
+            enabled
+              ? "size-8 bg-primary/15 text-primary"
+              : "size-8 text-muted-foreground hover:text-foreground"
+          }
+          aria-label="Озвучка на Алисе"
+          aria-pressed={enabled}
+          title={
+            enabled && station !== undefined
+              ? stationTitle(station)
+              : enabled
+                ? "Озвучка на Алисе включена — нажмите, чтобы выбрать Станцию"
+                : "Выбрать Станцию Алисы для этого треда"
+          }
+          disabled={data.pendingIds.has(threadId)}
+        >
+          <Icon name="alice-smart-home/yandex" className="size-4" />
+        </Button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          {...portalScopeProps}
+          side="top"
+          align="end"
+          sideOffset={8}
+          collisionPadding={8}
+          className="z-50 w-64 rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg outline-none"
+        >
+          <AliceStationPickerContent
+            threadId={threadId}
+            data={data}
+            onClose={() => setOpen(false)}
+          />
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }
 
@@ -370,15 +410,19 @@ type StationPickerOption =
       isDefault: boolean;
     };
 
-export function AliceStationPickerPopup() {
-  const composer = useComposer();
+export function AliceStationPickerContent({
+  threadId,
+  data,
+  onClose,
+}: {
+  threadId: string;
+  data: ThreadNotifyData;
+  onClose: () => void;
+}) {
   const navigate = useBbNavigate();
-  const threadId =
-    composer.scope.kind === "thread" ? composer.scope.threadId : null;
-  const data = useThreadNotifyData(threadId === null ? [] : [threadId]);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  const state = threadId === null ? undefined : data.states[threadId];
+  const state = data.states[threadId];
   const enabled = state?.enabled === true;
   const activeStationId = enabled
     ? (state?.stationId ?? (data.notify.stationId || null))
@@ -414,15 +458,13 @@ export function AliceStationPickerPopup() {
     setActiveIndex(selectedIndex < 0 ? 0 : selectedIndex);
   }, [selectedIndex]);
 
-  if (threadId === null) return null;
-
   const selectOption = async (option: StationPickerOption) => {
+    onClose();
     if (option.kind === "off") {
       await data.updateThread(threadId, false);
     } else {
       await data.updateThread(threadId, true, option.station.id);
     }
-    composer.experimental_closePopup();
   };
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -447,7 +489,7 @@ export function AliceStationPickerPopup() {
     }
     if (event.key === "Escape") {
       event.preventDefault();
-      composer.experimental_closePopup();
+      onClose();
     }
   };
 
@@ -455,7 +497,7 @@ export function AliceStationPickerPopup() {
     <div
       ref={containerRef}
       tabIndex={-1}
-      className="flex w-72 max-w-full flex-col gap-1.5 p-2 outline-none"
+      className="flex flex-col gap-1.5 outline-none"
       onKeyDown={onKeyDown}
     >
       <div className="flex items-center justify-between gap-2">
@@ -475,7 +517,7 @@ export function AliceStationPickerPopup() {
             title="Настройки плагина"
             className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
             onClick={() => {
-              composer.experimental_closePopup();
+              onClose();
               navigate.experimental_toSettings();
             }}
           >
@@ -486,7 +528,7 @@ export function AliceStationPickerPopup() {
             aria-label="Закрыть"
             title="Закрыть"
             className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-            onClick={() => composer.experimental_closePopup()}
+            onClick={() => onClose()}
           >
             <Icon name="X" className="size-3.5" />
           </button>
@@ -518,18 +560,17 @@ export function AliceStationPickerPopup() {
                   name="VolumeX"
                   className="size-3.5 shrink-0 text-muted-foreground"
                 />
-                <span className="flex min-w-0 flex-col">
+                <span className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate font-medium">{option.label}</span>
                   <span className="truncate text-[11px] text-muted-foreground">
                     {option.description}
                   </span>
                 </span>
-                {option.selected ? (
-                  <Icon
-                    name="Check"
-                    className="ml-auto size-3.5 text-primary"
-                  />
-                ) : null}
+                <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                  {option.selected ? (
+                    <Icon name="Check" className="size-3.5 text-primary" />
+                  ) : null}
+                </span>
               </>
             ) : (
               <>
@@ -537,7 +578,7 @@ export function AliceStationPickerPopup() {
                   name={option.station.online ? "Speaker" : "WifiOff"}
                   className="size-3.5 shrink-0 text-muted-foreground"
                 />
-                <span className="flex min-w-0 flex-col">
+                <span className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate font-medium">
                     {option.station.name}
                   </span>
@@ -549,7 +590,7 @@ export function AliceStationPickerPopup() {
                     ) : null}
                     {option.isDefault ? (
                       <span className="shrink-0 rounded bg-muted px-1 text-[10px]">
-                        по умолчанию
+                        по умолч.
                       </span>
                     ) : null}
                     {option.station.online ? null : (
@@ -557,18 +598,17 @@ export function AliceStationPickerPopup() {
                     )}
                   </span>
                 </span>
-                {option.station.online ? (
-                  <span
-                    aria-hidden="true"
-                    className="size-1.5 shrink-0 rounded-full bg-emerald-500"
-                  />
-                ) : null}
-                {option.selected ? (
-                  <Icon
-                    name="Check"
-                    className="ml-auto size-3.5 shrink-0 text-primary"
-                  />
-                ) : null}
+                <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                  {option.station.online ? (
+                    <span
+                      aria-hidden="true"
+                      className="size-1.5 rounded-full bg-emerald-500"
+                    />
+                  ) : null}
+                  {option.selected ? (
+                    <Icon name="Check" className="size-3.5 text-primary" />
+                  ) : null}
+                </span>
               </>
             )}
           </button>
@@ -619,7 +659,7 @@ export const aliceHeaderThreadAction: PluginThreadActionRegistration<ThreadNotif
     group: "alice-smart-home",
     placement: "header",
     useData: ({ threadIds }) => useThreadNotifyData(threadIds),
-    item: ({ thread, data, composer }) => {
+    item: ({ thread, data }) => {
       if (!data.quasarConfigured) return null;
       const state = data.states[thread.id];
       const enabled = state?.enabled === true;
@@ -637,12 +677,7 @@ export const aliceHeaderThreadAction: PluginThreadActionRegistration<ThreadNotif
         detail: headerDetail(enabled, station),
         icon: "alice-smart-home/yandex",
         run: () => {
-          if (
-            composer !== null &&
-            composer.experimental_openPopup(ALICE_STATION_PICKER_POPUP_ID)
-          ) {
-            return;
-          }
+          if (requestOpenStationPicker(thread.id)) return;
           return data.toggleThread(thread.id);
         },
       };

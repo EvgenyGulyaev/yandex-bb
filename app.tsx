@@ -7,9 +7,7 @@ import { SmartHomePage } from "./src/ui/SmartHomePage";
 import { ConnectionSettingsSection } from "./src/ui/ConnectionSettingsSection";
 import { requestRefresh } from "./src/ui/refresh-bus";
 import {
-  ALICE_STATION_PICKER_POPUP_ID,
   AliceComposerNotifyButton,
-  AliceStationPickerPopup,
   aliceHeaderThreadAction,
   aliceMenuThreadAction,
   aliceSpeakMessageAction,
@@ -86,12 +84,5 @@ export default definePluginApp((app) => {
     id: "alice-notify",
     scopes: ["thread"],
     actions: [{ id: "alice-notify", component: AliceComposerNotifyButton }],
-    experimental_popups: [
-      {
-        id: ALICE_STATION_PICKER_POPUP_ID,
-        label: "Алиса для треда",
-        component: AliceStationPickerPopup,
-      },
-    ],
   });
 });
