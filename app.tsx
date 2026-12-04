@@ -6,6 +6,12 @@ import { Icon } from "@/components/ui/icon";
 import { SmartHomePage } from "./src/ui/SmartHomePage";
 import { ConnectionSettingsSection } from "./src/ui/ConnectionSettingsSection";
 import { requestRefresh } from "./src/ui/refresh-bus";
+import {
+  AliceComposerNotifyButton,
+  aliceHeaderThreadAction,
+  aliceMenuThreadAction,
+  aliceSpeakMessageAction,
+} from "./src/ui/thread-voice";
 
 function SmartHomeHeaderActions(_props: PluginNavPanelProps) {
   const navigate = useBbNavigate();
@@ -69,5 +75,14 @@ export default definePluginApp((app) => {
     description:
       "Настройка OAuth-токена для официального API Умного дома (api.iot.yandex.net).",
     component: ConnectionSettingsSection,
+  });
+
+  app.slots.experimental_threadAction(aliceHeaderThreadAction);
+  app.slots.experimental_threadAction(aliceMenuThreadAction);
+  app.slots.messageAction(aliceSpeakMessageAction);
+  app.composer.customize({
+    id: "alice-notify",
+    scopes: ["thread"],
+    actions: [{ id: "alice-notify", component: AliceComposerNotifyButton }],
   });
 });

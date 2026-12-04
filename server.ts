@@ -3,10 +3,14 @@ import { z } from "zod";
 import {
   connectionStateSchema,
   favoritesSchema,
+  notifyReplyModeSchema,
+  notifyScopeSchema,
   notifySettingsSchema,
   smartHomeActionSchema,
   smartHomeSnapshotSchema,
   smartHomeStationSchema,
+  threadNotifyStateSchema,
+  threadNotifyStationSchema,
   type ConnectionState,
   type Favorites,
   type NotifySettings,
@@ -14,7 +18,13 @@ import {
   type SmartHomeSnapshot,
   type SmartHomeStation,
   type StationPlayerState,
+  type ThreadNotifyStation,
 } from "./src/shared/schema";
+import {
+  cleanThreadTitle,
+  formatMessageSpeech,
+  formatThreadIdleSpeech,
+} from "./src/quasar/speech-format";
 import {
   OfficialYandexProvider,
   connectionStateOf,
@@ -141,9 +151,50 @@ export const rpcContract = defineRpcContract({
         onIdle: z.boolean().optional(),
         onFailed: z.boolean().optional(),
         onInteraction: z.boolean().optional(),
+        scope: notifyScopeSchema.optional(),
+        replyMode: notifyReplyModeSchema.optional(),
       })
       .strict(),
     output: z.object({ ok: z.boolean(), notify: notifySettingsSchema }),
+  },
+  getThreadNotifyStates: {
+    input: z.object({ threadIds: z.array(z.string().min(1)).max(100) }).strict(),
+    output: z.object({
+      quasarConfigured: z.boolean(),
+      notify: notifySettingsSchema,
+      stations: z.array(threadNotifyStationSchema),
+      states: z.record(z.string(), threadNotifyStateSchema),
+    }),
+  },
+  setThreadNotify: {
+    input: z
+      .object({
+        threadId: z.string().min(1),
+        enabled: z.boolean(),
+        stationId: z.string().optional(),
+      })
+      .strict(),
+    output: z.object({
+      ok: z.boolean(),
+      threadId: z.string(),
+      enabled: z.boolean(),
+      stationId: z.string().nullable(),
+      error: z.string().optional(),
+    }),
+  },
+  speakMessage: {
+    input: z
+      .object({
+        text: z.string().trim().min(1).max(20_000),
+        threadId: z.string().min(1).optional(),
+        stationId: z.string().min(1).optional(),
+      })
+      .strict(),
+    output: z.object({
+      ok: z.boolean(),
+      spokenText: z.string().optional(),
+      error: z.string().optional(),
+    }),
   },
   deviceAction: {
     input: z
@@ -190,6 +241,7 @@ export const rpcContract = defineRpcContract({
 export const STATE_CHANGED = "state-changed";
 export const FAVORITES_KEY = "favorites";
 export const ONLINE_STATES_KEY = "online-states";
+export const THREAD_NOTIFY_KEY = "thread-notify";
 const SNAPSHOT_TTL_MS = 2_000;
 const ONLINE_CACHE_TTL_MS = 10 * 60_000;
 const PROBE_CONCURRENCY = 2;
@@ -200,8 +252,13 @@ const onlineStateEntrySchema = z.object({
   checkedAt: z.number(),
 });
 const onlineStatesSchema = z.record(z.string(), onlineStateEntrySchema);
+const threadNotifyOverridesSchema = z.record(
+  z.string(),
+  z.object({ enabled: z.boolean(), stationId: z.string().optional() }),
+);
 
 type OnlineStateEntry = z.infer<typeof onlineStateEntrySchema>;
+type ThreadNotifyOverride = z.infer<typeof threadNotifyOverridesSchema>[string];
 
 interface ProbeDetails {
   capabilities: SmartHomeCapability[];
@@ -292,6 +349,26 @@ export function createPlugin(deps: PluginDeps = {}) {
         label: "Озвучивать ожидание ответа в BB",
         default: false,
       },
+      notifyScope: {
+        type: "select",
+        label: "Какие треды озвучивать",
+        options: ["selected", "all"],
+        experimental_optionLabels: {
+          selected: "Только выбранные треды",
+          all: "Все треды",
+        },
+        default: "selected",
+      },
+      notifyReplyMode: {
+        type: "select",
+        label: "Формат озвучки ответа",
+        options: ["summary", "status"],
+        experimental_optionLabels: {
+          summary: "Краткий ответ ассистента",
+          status: "Только статус треда",
+        },
+        default: "summary",
+      },
     });
 
     let settingsValues = await settings.get();
@@ -328,6 +405,24 @@ export function createPlugin(deps: PluginDeps = {}) {
       for (const [deviceId, entry] of Object.entries(storedStates.data)) {
         deviceOnlineCache.set(deviceId, entry);
       }
+    }
+
+    const threadNotifyOverrides = new Map<string, ThreadNotifyOverride>();
+    const storedThreadNotify = threadNotifyOverridesSchema.safeParse(
+      await bb.storage.kv.get<unknown>(THREAD_NOTIFY_KEY),
+    );
+    if (storedThreadNotify.success) {
+      for (const [threadId, entry] of Object.entries(storedThreadNotify.data)) {
+        threadNotifyOverrides.set(threadId, entry);
+      }
+    }
+
+    async function persistThreadNotifyOverrides(): Promise<void> {
+      const payload: Record<string, ThreadNotifyOverride> = {};
+      for (const [threadId, entry] of threadNotifyOverrides) {
+        payload[threadId] = entry;
+      }
+      await bb.storage.kv.set(THREAD_NOTIFY_KEY, payload).catch(() => {});
     }
 
     let probeController: AbortController | null = null;
@@ -626,6 +721,33 @@ export function createPlugin(deps: PluginDeps = {}) {
         onIdle: values.notifyOnThreadIdle === true,
         onFailed: values.notifyOnThreadFailed === true,
         onInteraction: values.notifyOnInteraction === true,
+        scope: values.notifyScope === "all" ? "all" : "selected",
+        replyMode: values.notifyReplyMode === "status" ? "status" : "summary",
+      };
+    }
+
+    function resolveThreadNotify(
+      threadId: string,
+      notify: NotifySettings,
+    ): { enabled: boolean; stationId: string | null; explicitEnabled: boolean } {
+      const override = threadNotifyOverrides.get(threadId);
+      if (override !== undefined) {
+        const trimmed = override.stationId?.trim() ?? "";
+        return {
+          enabled: override.enabled,
+          stationId:
+            trimmed !== ""
+              ? trimmed
+              : notify.stationId !== ""
+                ? notify.stationId
+                : null,
+          explicitEnabled: override.enabled,
+        };
+      }
+      return {
+        enabled: notify.scope === "all",
+        stationId: notify.stationId !== "" ? notify.stationId : null,
+        explicitEnabled: false,
       };
     }
 
@@ -860,17 +982,24 @@ export function createPlugin(deps: PluginDeps = {}) {
         title: string | null;
         titleFallback: string | null;
       },
+      lastAssistantText?: string | null,
     ): Promise<void> {
       if (!isQuasarConfigured()) return;
       const notify = notifySettingsFrom(settingsValues);
-      if (notify.stationId === "") return;
-      const enabled =
-        kind === "idle"
-          ? notify.onIdle
-          : kind === "failed"
-            ? notify.onFailed
-            : notify.onInteraction;
-      if (!enabled) return;
+      const resolved = resolveThreadNotify(thread.id, notify);
+      if (!resolved.enabled || resolved.stationId === null) return;
+
+      const anyEventEnabled = notify.onIdle || notify.onFailed || notify.onInteraction;
+      if (!(resolved.explicitEnabled && !anyEventEnabled)) {
+        const enabled =
+          kind === "idle"
+            ? notify.onIdle
+            : kind === "failed"
+              ? notify.onFailed
+              : notify.onInteraction;
+        if (!enabled) return;
+      }
+
       const now = Date.now();
       const last = notifyCooldowns.get(thread.id) ?? 0;
       if (now - last < NOTIFY_COOLDOWN_MS) return;
@@ -879,9 +1008,11 @@ export function createPlugin(deps: PluginDeps = {}) {
       const title = cleanThreadTitle(thread.title ?? thread.titleFallback);
       const message =
         kind === "idle"
-          ? title === ""
-            ? "Тред завершён"
-            : `Тред ${title} завершён`
+          ? formatThreadIdleSpeech({
+              threadTitle: thread.title ?? thread.titleFallback,
+              lastAssistantText: lastAssistantText ?? null,
+              mode: notify.replyMode,
+            })
           : kind === "failed"
             ? title === ""
               ? "Ошибка в треде"
@@ -893,7 +1024,7 @@ export function createPlugin(deps: PluginDeps = {}) {
       try {
         const clients = getQuasarClients();
         if (clients === null) return;
-        await clients.cloud.say(notify.stationId, message);
+        await clients.cloud.say(resolved.stationId, message);
       } catch (cause) {
         bb.log.warn(
           `[quasar] голосовое уведомление не отправлено: ${quasarError(cause)}`,
@@ -901,8 +1032,8 @@ export function createPlugin(deps: PluginDeps = {}) {
       }
     }
 
-    bb.events.on("thread.idle", async ({ thread }) => {
-      await notifyThread("idle", thread);
+    bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
+      await notifyThread("idle", thread, lastAssistantText);
     });
     bb.events.on("thread.failed", async ({ thread }) => {
       await notifyThread("failed", thread);
@@ -910,7 +1041,14 @@ export function createPlugin(deps: PluginDeps = {}) {
     bb.events.on("interaction.pending", async ({ thread }) => {
       await notifyThread("interaction", thread);
     });
-
+    bb.events.on("thread.deleted", async ({ thread }) => {
+      const removed = threadNotifyOverrides.delete(thread.id);
+      notifyCooldowns.delete(thread.id);
+      if (removed) {
+        await persistThreadNotifyOverrides();
+        publishStateChanged("thread-notify");
+      }
+    });
 
     settings.onChange((next, previous) => {
       const tokenChanged = next.oauthToken !== previous.oauthToken;
@@ -1410,12 +1548,16 @@ export function createPlugin(deps: PluginDeps = {}) {
         onIdle,
         onFailed,
         onInteraction,
+        scope,
+        replyMode,
       }) => {
         const patch: Partial<{
           notifyStationId: string;
           notifyOnThreadIdle: boolean;
           notifyOnThreadFailed: boolean;
           notifyOnInteraction: boolean;
+          notifyScope: string;
+          notifyReplyMode: string;
         }> = {};
         if (stationId !== undefined) patch.notifyStationId = stationId;
         if (onIdle !== undefined) patch.notifyOnThreadIdle = onIdle;
@@ -1423,9 +1565,140 @@ export function createPlugin(deps: PluginDeps = {}) {
         if (onInteraction !== undefined) {
           patch.notifyOnInteraction = onInteraction;
         }
+        if (scope !== undefined) patch.notifyScope = scope;
+        if (replyMode !== undefined) patch.notifyReplyMode = replyMode;
         const next = await settings.experimental_set(patch);
         settingsValues = next;
+        publishStateChanged("notify-settings");
         return { ok: true, notify: notifySettingsFrom(next) };
+      },
+
+      getThreadNotifyStates: async ({ threadIds }) => {
+        const notify = notifySettingsFrom(settingsValues);
+        const configured = isQuasarConfigured();
+        let speakers: QuasarSpeakerInfo[] = [];
+        if (configured) {
+          speakers = quasarSpeakers;
+          if (speakers.length === 0) {
+            try {
+              speakers = await loadQuasarSpeakers();
+            } catch {
+              speakers = [];
+            }
+          }
+        }
+        const stations: ThreadNotifyStation[] = speakers.map((speaker) => ({
+          id: speaker.id,
+          name: speaker.name,
+          roomName: speaker.roomName ?? null,
+          online: speaker.online,
+        }));
+        const states: Record<
+          string,
+          { enabled: boolean; stationId: string | null }
+        > = {};
+        for (const threadId of threadIds) {
+          const resolved = resolveThreadNotify(threadId, notify);
+          states[threadId] = {
+            enabled: resolved.enabled,
+            stationId: resolved.stationId,
+          };
+        }
+        return {
+          quasarConfigured: configured,
+          notify,
+          stations,
+          states,
+        };
+      },
+
+      setThreadNotify: async ({ threadId, enabled, stationId }) => {
+        const notify = notifySettingsFrom(settingsValues);
+        if (enabled) {
+          if (!isQuasarConfigured()) {
+            return {
+              ok: false,
+              threadId,
+              enabled: false,
+              stationId: null,
+              error:
+                "Cookie Яндекса не задан. Настройте Quasar в настройках плагина.",
+            };
+          }
+          const explicitStation =
+            stationId !== undefined ? stationId.trim() : undefined;
+          const effectiveStation =
+            (explicitStation !== undefined && explicitStation !== ""
+              ? explicitStation
+              : notify.stationId) || "";
+          if (effectiveStation === "") {
+            return {
+              ok: false,
+              threadId,
+              enabled: false,
+              stationId: null,
+              error:
+                "Станция не выбрана. Выберите Станцию в меню треда или в настройках плагина «Умный дом».",
+            };
+          }
+          threadNotifyOverrides.set(
+            threadId,
+            explicitStation !== undefined && explicitStation !== ""
+              ? { enabled: true, stationId: explicitStation }
+              : { enabled: true },
+          );
+        } else if (notify.scope === "all") {
+          threadNotifyOverrides.set(threadId, { enabled: false });
+        } else {
+          threadNotifyOverrides.delete(threadId);
+        }
+
+        await persistThreadNotifyOverrides();
+        publishStateChanged("thread-notify");
+        const resolved = resolveThreadNotify(threadId, notify);
+        return {
+          ok: true,
+          threadId,
+          enabled: resolved.enabled,
+          stationId: resolved.stationId,
+        };
+      },
+
+      speakMessage: async ({ text, threadId, stationId }) => {
+        if (!isQuasarConfigured()) {
+          return { ok: false, error: "Cookie Яндекса не задан." };
+        }
+        const notify = notifySettingsFrom(settingsValues);
+        const explicitStation = stationId?.trim();
+        const targetStationId =
+          explicitStation !== undefined && explicitStation !== ""
+            ? explicitStation
+            : threadId !== undefined
+              ? resolveThreadNotify(threadId, notify).stationId
+              : notify.stationId !== ""
+                ? notify.stationId
+                : null;
+        if (targetStationId === null) {
+          return {
+            ok: false,
+            error:
+              "Станция не выбрана. Выберите Станцию в настройках плагина «Умный дом».",
+          };
+        }
+        const spokenText = formatMessageSpeech(text, 260);
+        if (spokenText === "") {
+          return { ok: false, error: "В сообщении нет текста для озвучки." };
+        }
+        try {
+          const clients = getQuasarClients();
+          if (clients === null) {
+            return { ok: false, error: "Cookie Яндекса не задан." };
+          }
+          await clients.cloud.say(targetStationId, spokenText);
+          return { ok: true, spokenText };
+        } catch (cause) {
+          return { ok: false, error: quasarError(cause) };
+        }
       },
 
       deviceAction: async ({ deviceId, actions }) => {
@@ -1561,6 +1834,7 @@ export function createPlugin(deps: PluginDeps = {}) {
       leaseExpiresAt = 0;
       resetQuasarClients();
       notifyCooldowns.clear();
+      threadNotifyOverrides.clear();
       bb.log.info("disposed");
     });
   };
@@ -1653,16 +1927,6 @@ function glagolPayload(
         volume: Math.round((volume ?? 0) * 10) / 10,
       };
   }
-}
-
-function cleanThreadTitle(raw: string | null): string {
-  if (raw === null) return "";
-  const cleaned = raw
-    .replace(/```[\s\S]*?```/gu, " ")
-    .replace(/[*_`#>~|\[\]]/gu, "")
-    .replace(/\s+/gu, " ")
-    .trim();
-  return cleaned.length > 60 ? `${cleaned.slice(0, 59)}…` : cleaned;
 }
 
 function probeDelay(ms: number, signal: AbortSignal): Promise<void> {

@@ -25,6 +25,8 @@ const EMPTY_NOTIFY: NotifySettings = {
   onIdle: false,
   onFailed: false,
   onInteraction: false,
+  scope: "selected",
+  replyMode: "summary",
 };
 
 export function ConnectionSettingsSection() {
@@ -266,6 +268,41 @@ export function ConnectionSettingsSection() {
                 ))}
               </select>
             </label>
+            <div className="flex flex-wrap gap-3">
+              <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                Какие треды озвучивать
+                <select
+                  aria-label="Какие треды озвучивать"
+                  className="h-8 rounded-md border border-input bg-transparent px-2 text-xs text-foreground"
+                  value={notify.scope}
+                  onChange={(event) => {
+                    void saveNotify({
+                      scope: event.target.value === "all" ? "all" : "selected",
+                    });
+                  }}
+                >
+                  <option value="selected">Только выбранные треды</option>
+                  <option value="all">Все треды</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                Что озвучивать в ответе
+                <select
+                  aria-label="Что озвучивать в ответе"
+                  className="h-8 rounded-md border border-input bg-transparent px-2 text-xs text-foreground"
+                  value={notify.replyMode}
+                  onChange={(event) => {
+                    void saveNotify({
+                      replyMode:
+                        event.target.value === "status" ? "status" : "summary",
+                    });
+                  }}
+                >
+                  <option value="summary">Краткий ответ ассистента</option>
+                  <option value="status">Только статус треда</option>
+                </select>
+              </label>
+            </div>
             <div className="flex flex-wrap gap-3 text-xs">
               <label className="flex items-center gap-1.5">
                 <input
@@ -301,6 +338,10 @@ export function ConnectionSettingsSection() {
                 Ожидание ответа
               </label>
             </div>
+            <p className="text-xs text-muted-foreground">
+              Включить озвучку для отдельного треда можно кнопкой «Алиса» в шапке
+              треда или у поля ввода, а выбрать Станцию — в меню треда.
+            </p>
             <div>
               <Button
                 type="button"

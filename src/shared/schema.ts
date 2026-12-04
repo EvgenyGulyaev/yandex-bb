@@ -250,11 +250,37 @@ export const smartHomeStationSchema = z.object({
 
 export type SmartHomeStation = z.infer<typeof smartHomeStationSchema>;
 
+export const notifyScopeSchema = z.enum(["selected", "all"]);
+
+export type NotifyScope = z.infer<typeof notifyScopeSchema>;
+
+export const notifyReplyModeSchema = z.enum(["summary", "status"]);
+
+export type NotifyReplyMode = z.infer<typeof notifyReplyModeSchema>;
+
 export const notifySettingsSchema = z.object({
   stationId: z.string(),
   onIdle: z.boolean(),
   onFailed: z.boolean(),
   onInteraction: z.boolean(),
+  scope: notifyScopeSchema.default("selected"),
+  replyMode: notifyReplyModeSchema.default("summary"),
 });
 
 export type NotifySettings = z.infer<typeof notifySettingsSchema>;
+
+export const threadNotifyStationSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  roomName: z.string().nullable(),
+  online: z.boolean(),
+});
+
+export type ThreadNotifyStation = z.infer<typeof threadNotifyStationSchema>;
+
+export const threadNotifyStateSchema = z.object({
+  enabled: z.boolean(),
+  stationId: z.string().nullable(),
+});
+
+export type ThreadNotifyState = z.infer<typeof threadNotifyStateSchema>;

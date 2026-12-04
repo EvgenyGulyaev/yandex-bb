@@ -1,14 +1,35 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { RenderedSlot } from "@get-bb/plugin-sdk/testing/app";
+import { experimental_makeActionContext } from "@get-bb/plugin-sdk/testing";
+import type {
+  ExperimentalMessageAction,
+  PluginThreadAction,
+  PluginThreadActionRegistration,
+  PluginThreadActionTarget,
+  ThreadChatMessageReference,
+} from "@get-bb/plugin-sdk/app";
 import { Icon } from "../components/ui/icon";
 import type {
   NotifySettings,
   SmartHomeSnapshot,
   SmartHomeStation,
 } from "../src/shared/schema";
+import {
+  AliceComposerNotifyButton,
+  aliceHeaderThreadAction,
+  aliceMenuThreadAction,
+  aliceSpeakMessageAction,
+} from "../src/ui/thread-voice";
 
 const app = await loadPluginApp(() => import("../app"));
 const panel = app.navPanels.find((entry) => entry.id === "home")!;
@@ -85,6 +106,8 @@ const EMPTY_NOTIFY: NotifySettings = {
   onIdle: false,
   onFailed: false,
   onInteraction: false,
+  scope: "selected",
+  replyMode: "summary",
 };
 
 const station: SmartHomeStation = {
@@ -1355,6 +1378,487 @@ describe("секция настроек", () => {
       expect(calls).toContainEqual({
         deviceId: "iot-station-1",
         text: "Проверка голосовых уведомлений BB",
+      });
+    });
+  });
+
+  it("переключает режимы тредов и ответа из настроек", async () => {
+    const calls: unknown[] = [];
+    let notifyState: NotifySettings = { ...EMPTY_NOTIFY };
+    renderSlot(settingsSection, {}, {
+      rpc: {
+        getStatus: () => ({
+          configured: true,
+          providerId: "yandex-official",
+          pollIntervalSec: 15,
+          showOtherDevices: true,
+          hideOfflineDevices: true,
+          hideSensors: true,
+          quasarConfigured: true,
+          quasarRealtime: true,
+          glagolLocal: true,
+        }),
+        getStations: () => ({
+          quasarConfigured: true,
+          realtimeConnected: false,
+          stations: [station],
+          notify: EMPTY_NOTIFY,
+          error: null,
+        }),
+        setNotifySettings: (input: Partial<NotifySettings>) => {
+          calls.push(input);
+          notifyState = { ...notifyState, ...input };
+          return { ok: true, notify: notifyState };
+        },
+      } as never,
+    });
+
+    fireEvent.change(await screen.findByLabelText("Какие треды озвучивать"), {
+      target: { value: "all" },
+    });
+    await waitFor(() => {
+      expect(calls).toContainEqual({ scope: "all" });
+    });
+
+    fireEvent.change(screen.getByLabelText("Что озвучивать в ответе"), {
+      target: { value: "status" },
+    });
+    await waitFor(() => {
+      expect(calls).toContainEqual({ replyMode: "status" });
+    });
+  });
+});
+
+function threadTarget(id: string): PluginThreadActionTarget {
+  return {
+    id,
+    projectId: "project-test",
+    parentThreadId: null,
+    parentNotifications: "off",
+    archivedAt: null,
+    pinnedAt: null,
+    sectionId: null,
+    isUnread: false,
+    isHidden: false,
+    status: "idle",
+    environment: null,
+  };
+}
+
+function threadMessage(
+  overrides: Partial<ThreadChatMessageReference> = {},
+): ThreadChatMessageReference {
+  return {
+    id: "msg-1",
+    threadId: "thr-voice",
+    role: "assistant",
+    text: "**Готово**",
+    sourceSeqEnd: 1,
+    experimental_messageSeq: 1,
+    experimental_settled: true,
+    experimental_attachments: [],
+    experimental_imageUrls: [],
+    ...overrides,
+  };
+}
+
+const threadNotifyStations = [
+  {
+    id: "iot-station-1",
+    name: "Станция на кухне",
+    roomName: "Кухня",
+    online: true,
+  },
+  {
+    id: "iot-station-2",
+    name: "Колонка в спальне",
+    roomName: null,
+    online: false,
+  },
+];
+
+function notifyStatesResponse(overrides: {
+  quasarConfigured?: boolean;
+  stationId?: string;
+  states?: Record<string, { enabled: boolean; stationId: string | null }>;
+} = {}) {
+  return {
+    quasarConfigured: overrides.quasarConfigured ?? true,
+    notify: {
+      ...EMPTY_NOTIFY,
+      stationId: overrides.stationId ?? "iot-station-1",
+    },
+    stations: threadNotifyStations,
+    states: overrides.states ?? {},
+  };
+}
+
+function ThreadActionProbe<Data>({
+  registration,
+  target,
+  onItem,
+}: {
+  registration: PluginThreadActionRegistration<Data>;
+  target: PluginThreadActionTarget;
+  onItem?: (item: PluginThreadAction | null) => void;
+}) {
+  const data = registration.useData!({
+    threadIds: [target.id],
+    experimental_threads: [target],
+  });
+  const item = registration.item({
+    thread: target,
+    data,
+    ...experimental_makeActionContext(),
+  });
+  onItem?.(item);
+  return <div data-testid="thread-action">{item ? item.label : "hidden"}</div>;
+}
+
+function MessageActionProbe({
+  message,
+  selection,
+  onItem,
+  onSelectionItem,
+}: {
+  message: ThreadChatMessageReference;
+  selection?: string;
+  onItem?: (item: ExperimentalMessageAction | null) => void;
+  onSelectionItem?: (item: ExperimentalMessageAction | null) => void;
+}) {
+  const data = aliceSpeakMessageAction.experimental_useData!({
+    threadId: message.threadId,
+  });
+  const context = experimental_makeActionContext();
+  const item = aliceSpeakMessageAction.experimental_item!({
+    message,
+    data,
+    ...context,
+    requestEdit: null,
+  });
+  const selectionItem =
+    selection === undefined
+      ? null
+      : aliceSpeakMessageAction.experimental_selectionItem!({
+          message,
+          data,
+          ...context,
+          requestEdit: null,
+          selection: { text: selection, markdown: selection },
+        });
+  onItem?.(item);
+  onSelectionItem?.(selectionItem);
+  return <div data-testid="message-action">{item ? item.label : "hidden"}</div>;
+}
+
+describe("слоты голосовых уведомлений", () => {
+  it("регистрирует действия тредов, сообщений и композера", () => {
+    expect(app.threadActions.map((action) => action.id)).toEqual([
+      "alice-notify-header",
+      "alice-notify-menu",
+    ]);
+    expect(app.messageActions.map((action) => action.id)).toContain(
+      "alice-speak",
+    );
+    const composer = app.composerCustomizations.find(
+      (entry) => entry.id === "alice-notify",
+    );
+    expect(composer?.scopes).toEqual(["thread"]);
+    expect(composer?.actions?.[0]?.component).toBe(AliceComposerNotifyButton);
+  });
+
+  it("заголовочная кнопка показывает включённую озвучку и переключает тред", async () => {
+    const calls: unknown[] = [];
+    const captured: { current: PluginThreadAction | null } = { current: null };
+    renderSlot(
+      { component: ThreadActionProbe },
+      {
+        registration: aliceHeaderThreadAction,
+        target: threadTarget("thr-voice"),
+        onItem: (value: PluginThreadAction | null) => {
+          captured.current = value;
+        },
+      },
+      {
+        rpc: {
+          getThreadNotifyStates: () =>
+            notifyStatesResponse({
+              states: {
+                "thr-voice": { enabled: true, stationId: "iot-station-1" },
+              },
+            }),
+          setThreadNotify: (input: {
+            threadId: string;
+            enabled: boolean;
+            stationId?: string;
+          }) => {
+            calls.push(input);
+            return {
+              ok: true,
+              threadId: input.threadId,
+              enabled: input.enabled,
+              stationId: input.stationId ?? "iot-station-1",
+            };
+          },
+        } as never,
+      },
+    );
+
+    await waitFor(() => {
+      expect(captured.current?.label).toBe("Алиса: вкл");
+    });
+    expect(captured.current?.detail).toContain("Станция на кухне");
+
+    await act(async () => {
+      await captured.current?.run({ requestRename: () => {} });
+    });
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        threadId: "thr-voice",
+        enabled: false,
+      });
+    });
+  });
+
+  it("пункты меню треда выбирают Станцию", async () => {
+    const calls: unknown[] = [];
+    const captured: { current: PluginThreadAction | null } = { current: null };
+    renderSlot(
+      { component: ThreadActionProbe },
+      {
+        registration: aliceMenuThreadAction,
+        target: threadTarget("thr-voice"),
+        onItem: (value: PluginThreadAction | null) => {
+          captured.current = value;
+        },
+      },
+      {
+        rpc: {
+          getThreadNotifyStates: () =>
+            notifyStatesResponse({
+              states: {
+                "thr-voice": { enabled: true, stationId: "iot-station-1" },
+              },
+            }),
+          setThreadNotify: (input: {
+            threadId: string;
+            enabled: boolean;
+            stationId?: string;
+          }) => {
+            calls.push(input);
+            return {
+              ok: true,
+              threadId: input.threadId,
+              enabled: input.enabled,
+              stationId: input.stationId ?? "iot-station-1",
+            };
+          },
+        } as never,
+      },
+    );
+
+    await waitFor(() => {
+      expect(
+        captured.current?.choices?.items.map((choice) => choice.id),
+      ).toContain("station:iot-station-2");
+    });    expect(captured.current?.choices?.items).toContainEqual(
+      expect.objectContaining({
+        id: "default",
+        label: "По умолчанию (Станция на кухне)",
+        selected: true,
+      }),
+    );
+    expect(captured.current?.choices?.items).toContainEqual(
+      expect.objectContaining({
+        id: "station:iot-station-2",
+        label: "Колонка в спальне · оффлайн",
+      }),
+    );
+
+    await act(async () => {
+      await captured.current?.run({
+        value: "station:iot-station-2",
+        requestRename: () => {},
+      });
+    });
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        threadId: "thr-voice",
+        enabled: true,
+        stationId: "iot-station-2",
+      });
+    });
+  });
+
+  it("кнопка композера скрыта без Quasar и вызывает setThreadNotify", async () => {
+    const calls: unknown[] = [];
+    const baseOptions = {
+      composer: {
+        scope: {
+          kind: "thread" as const,
+          threadId: "thr-voice",
+          projectId: "project-test",
+          environmentId: null,
+        },
+      },
+      rpc: {
+        getThreadNotifyStates: () =>
+          notifyStatesResponse({
+            states: {
+              "thr-voice": { enabled: true, stationId: "iot-station-1" },
+            },
+          }),
+        setThreadNotify: (input: {
+          threadId: string;
+          enabled: boolean;
+          stationId?: string;
+        }) => {
+          calls.push(input);
+          return {
+            ok: true,
+            threadId: input.threadId,
+            enabled: input.enabled,
+            stationId: input.stationId ?? "iot-station-1",
+          };
+        },
+      } as never,
+    };
+
+    renderSlot({ component: AliceComposerNotifyButton }, {}, baseOptions);
+    const button = await screen.findByRole("button", {
+      name: "Озвучка на Алисе",
+    });
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    expect(button.getAttribute("title")).toBe(
+      "Озвучка на Алисе: Станция на кухне",
+    );
+
+    fireEvent.click(button);
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        threadId: "thr-voice",
+        enabled: false,
+      });
+    });
+
+    cleanup();
+    renderSlot({ component: AliceComposerNotifyButton }, {}, {
+      ...baseOptions,
+      rpc: {
+        getThreadNotifyStates: () =>
+          notifyStatesResponse({ quasarConfigured: false }),
+      } as never,
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Озвучка на Алисе" }),
+      ).toBeNull();
+    });
+  });
+
+  it("действие сообщения скрыто для пользователя и незавершённого ответа", async () => {
+    const item: { current: ExperimentalMessageAction | null } = {
+      current: null,
+    };
+    const slot = renderSlot(
+      { component: MessageActionProbe },
+      {
+        message: threadMessage({ role: "user" }),
+        onItem: (value: ExperimentalMessageAction | null) => {
+          item.current = value;
+        },
+      },
+      {
+        rpc: {
+          getThreadNotifyStates: () => notifyStatesResponse(),
+        } as never,
+      },
+    );
+    await waitFor(() => {
+      expect(
+        slot.inspection.rpcCalls.some(
+          (call) => call.method === "getThreadNotifyStates",
+        ),
+      ).toBe(true);
+    });
+    expect(screen.getByTestId("message-action").textContent).toBe("hidden");
+    expect(item.current).toBeNull();
+
+    cleanup();
+    renderSlot(
+      { component: MessageActionProbe },
+      {
+        message: threadMessage({ experimental_settled: false }),
+        onItem: (value: ExperimentalMessageAction | null) => {
+          item.current = value;
+        },
+      },
+      {
+        rpc: {
+          getThreadNotifyStates: () => notifyStatesResponse(),
+        } as never,
+      },
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("message-action").textContent).toBe("hidden");
+    });
+    expect(item.current).toBeNull();
+  });
+
+  it("озвучивает ответ и выделение через speakMessage", async () => {
+    const calls: unknown[] = [];
+    const item: { current: ExperimentalMessageAction | null } = {
+      current: null,
+    };
+    const selectionItem: { current: ExperimentalMessageAction | null } = {
+      current: null,
+    };
+    renderSlot(
+      { component: MessageActionProbe },
+      {
+        message: threadMessage(),
+        selection: "Выбранный фрагмент",
+        onItem: (value: ExperimentalMessageAction | null) => {
+          item.current = value;
+        },
+        onSelectionItem: (value: ExperimentalMessageAction | null) => {
+          selectionItem.current = value;
+        },
+      },
+      {
+        rpc: {
+          getThreadNotifyStates: () => notifyStatesResponse(),
+          speakMessage: (input: { text: string; threadId?: string }) => {
+            calls.push(input);
+            return { ok: true, spokenText: input.text };
+          },
+        } as never,
+      },
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("message-action").textContent).toBe(
+        "Озвучить на Алисе",
+      );
+    });
+    expect(selectionItem.current).not.toBeNull();
+
+    const confirm = vi.fn();
+    await act(async () => {
+      await item.current?.run({ invokedFrom: "button", confirm });
+    });
+    await waitFor(() => {
+      expect(calls).toContainEqual({ text: "**Готово**", threadId: "thr-voice" });
+    });
+    expect(confirm).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await selectionItem.current?.run({ invokedFrom: "selection", confirm });
+    });
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        text: "Выбранный фрагмент",
+        threadId: "thr-voice",
       });
     });
   });

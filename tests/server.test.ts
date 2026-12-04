@@ -5,7 +5,7 @@ import {
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
 import type { FakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { createPlugin } from "../server";
+import { THREAD_NOTIFY_KEY, createPlugin } from "../server";
 import type { SmartHomeSnapshot } from "../src/shared/schema";
 
 const TOKEN = "yandex-secret-token-abc123";
@@ -1018,6 +1018,8 @@ describe("Quasar-слой", () => {
         onIdle: false,
         onFailed: false,
         onInteraction: false,
+        scope: "selected",
+        replyMode: "summary",
       },
       error: null,
     });
@@ -1246,6 +1248,7 @@ describe("Quasar-слой", () => {
         notifyOnThreadIdle: true,
         notifyOnThreadFailed: true,
         notifyOnInteraction: true,
+        notifyScope: "all",
       },
       quasarFetch: quasar,
     });
@@ -1311,6 +1314,7 @@ describe("Quasar-слой", () => {
         notifyStationId: "iot-station-1",
         notifyOnThreadIdle: false,
         notifyOnThreadFailed: true,
+        notifyScope: "all",
       },
       quasarFetch: quasar,
     });
@@ -1355,6 +1359,8 @@ describe("Quasar-слой", () => {
         onIdle: true,
         onFailed: false,
         onInteraction: true,
+        scope: "selected",
+        replyMode: "summary",
       },
     });
 
@@ -1366,7 +1372,348 @@ describe("Quasar-слой", () => {
       onIdle: true,
       onFailed: false,
       onInteraction: true,
+      scope: "selected",
+      replyMode: "summary",
     });
+  });
+});
+
+describe("голосовые уведомления тредов", () => {
+  interface TtsCall {
+    deviceId: string;
+    text: string;
+  }
+
+  function ttsCalls(calls: RecordedCall[]): TtsCall[] {
+    return calls
+      .filter((call) => call.init?.method === "PUT")
+      .map((call) => {
+        const body = JSON.parse(String(call.init?.body)) as {
+          steps: {
+            parameters: {
+              items: {
+                value: {
+                  id: string;
+                  capabilities: { state: { value: { text?: string } } }[];
+                };
+              }[];
+            };
+          }[];
+        };
+        const value = body.steps[0]?.parameters.items[0]?.value;
+        return {
+          deviceId: value?.id ?? "",
+          text: value?.capabilities[0]?.state.value.text ?? "",
+        };
+      });
+  }
+
+  const twoStations = {
+    status: "ok",
+    updates_url: QUASAR_UPDATES_URL,
+    devices: [
+      {
+        id: "iot-station-1",
+        name: "Станция 1",
+        state: "online",
+        room: { id: "room" },
+        household_id: "hh",
+        quasar_info: { device_id: "q1", platform: "yandexstation" },
+      },
+      {
+        id: "iot-station-2",
+        name: "Станция 2",
+        state: "online",
+        room: { id: "room" },
+        household_id: "hh",
+        quasar_info: { device_id: "q2", platform: "yandexstation" },
+      },
+    ],
+  };
+
+  it("в режиме selected невыбранный тред молчит, а выбранный озвучивает ответ даже без глобальных чекбоксов", async () => {
+    const quasar = mockQuasarFetch();
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+      },
+      quasarFetch: quasar,
+    });
+
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-selected", title: "Работа" }),
+      lastAssistantText: "## Отчёт\nВсё готово.",
+    });
+    expect(ttsCalls(quasar.calls)).toEqual([]);
+
+    const enabled = (await host.harness.behavior.callRpc("setThreadNotify", {
+      threadId: "thr-selected",
+      enabled: true,
+    })) as { ok: boolean; enabled: boolean; stationId: string | null };
+    expect(enabled).toMatchObject({
+      ok: true,
+      enabled: true,
+      stationId: "iot-station-1",
+    });
+
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-selected", title: "Работа" }),
+      lastAssistantText: "## Отчёт\nВсё готово.",
+    });
+    expect(ttsCalls(quasar.calls)).toEqual([
+      { deviceId: "iot-station-1", text: "Работа. Отчёт. Всё готово." },
+    ]);
+
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-selected", title: "Работа" }),
+      lastAssistantText: "Повтор внутри cooldown.",
+    });
+    expect(ttsCalls(quasar.calls)).toHaveLength(1);
+  });
+
+  it("озвучивает ответ на Станцию, выбранную для конкретного треда", async () => {
+    const quasar = mockQuasarFetch({ devices: twoStations });
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+      },
+      quasarFetch: quasar,
+    });
+
+    const result = (await host.harness.behavior.callRpc("setThreadNotify", {
+      threadId: "thr-station",
+      enabled: true,
+      stationId: "iot-station-2",
+    })) as { ok: boolean; stationId: string | null };
+    expect(result.ok).toBe(true);
+    expect(result.stationId).toBe("iot-station-2");
+
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-station", title: "Кухня" }),
+      lastAssistantText: "Свет включён.",
+    });
+
+    expect(ttsCalls(quasar.calls)).toEqual([
+      { deviceId: "iot-station-2", text: "Кухня. Свет включён." },
+    ]);
+  });
+
+  it("не включает озвучку треда без выбранной Станции и ничего не сохраняет", async () => {
+    const quasar = mockQuasarFetch();
+    const { host } = await load({
+      settings: { oauthToken: TOKEN, quasarCookie: QUASAR_COOKIE },
+      quasarFetch: quasar,
+    });
+
+    const result = (await host.harness.behavior.callRpc("setThreadNotify", {
+      threadId: "thr-no-station",
+      enabled: true,
+    })) as { ok: boolean; error?: string; enabled: boolean };
+    expect(result.ok).toBe(false);
+    expect(result.enabled).toBe(false);
+    expect(result.error).toContain("Станция не выбрана");
+    expect(await host.bb.storage.kv.get(THREAD_NOTIFY_KEY)).toBeUndefined();
+  });
+
+  it("в режиме all выключение мьютит только конкретный тред", async () => {
+    const quasar = mockQuasarFetch();
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+        notifyOnThreadIdle: true,
+        notifyScope: "all",
+      },
+      quasarFetch: quasar,
+    });
+
+    await host.harness.behavior.callRpc("setThreadNotify", {
+      threadId: "thr-muted",
+      enabled: false,
+    });
+
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-muted", title: "Тихий" }),
+      lastAssistantText: "Не озвучивать.",
+    });
+    expect(ttsCalls(quasar.calls)).toEqual([]);
+
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-loud", title: "Громкий" }),
+      lastAssistantText: null,
+    });
+    expect(ttsCalls(quasar.calls)).toEqual([
+      { deviceId: "iot-station-1", text: "Тред Громкий завершён" },
+    ]);
+  });
+
+  it("в режиме status игнорирует текст ответа", async () => {
+    const quasar = mockQuasarFetch();
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+        notifyReplyMode: "status",
+      },
+      quasarFetch: quasar,
+    });
+
+    await host.harness.behavior.callRpc("setThreadNotify", {
+      threadId: "thr-status",
+      enabled: true,
+    });
+    await host.harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: "thr-status", title: "Статус" }),
+      lastAssistantText: "Длинный ответ, который не нужно читать вслух.",
+    });
+
+    expect(ttsCalls(quasar.calls)).toEqual([
+      { deviceId: "iot-station-1", text: "Тред Статус завершён" },
+    ]);
+  });
+
+  it("thread.deleted удаляет подписку треда из KV", async () => {
+    const quasar = mockQuasarFetch();
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+      },
+      quasarFetch: quasar,
+    });
+
+    await host.harness.behavior.callRpc("setThreadNotify", {
+      threadId: "thr-delete",
+      enabled: true,
+    });
+    expect(await host.bb.storage.kv.get(THREAD_NOTIFY_KEY)).toEqual({
+      "thr-delete": { enabled: true },
+    });
+
+    await host.harness.behavior.emitThreadEvent("thread.deleted", {
+      thread: makeThreadResponse({ id: "thr-delete" }),
+    });
+
+    expect(await host.bb.storage.kv.get(THREAD_NOTIFY_KEY)).toEqual({});
+    expect(host.harness.inspection.realtimeSignals.at(-1)).toEqual({
+      channel: "state-changed",
+      payload: { reason: "thread-notify" },
+    });
+  });
+
+  it("getThreadNotifyStates отдаёт конфигурацию, Станции и состояния тредов", async () => {
+    const withoutQuasar = await load({ settings: { oauthToken: TOKEN } });
+    expect(
+      await withoutQuasar.host.harness.behavior.callRpc("getThreadNotifyStates", {
+        threadIds: ["thr-a"],
+      }),
+    ).toEqual({
+      quasarConfigured: false,
+      notify: {
+        stationId: "",
+        onIdle: false,
+        onFailed: false,
+        onInteraction: false,
+        scope: "selected",
+        replyMode: "summary",
+      },
+      stations: [],
+      states: { "thr-a": { enabled: false, stationId: null } },
+    });
+
+    const quasar = mockQuasarFetch();
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+      },
+      quasarFetch: quasar,
+    });
+    await host.harness.behavior.callRpc("setThreadNotify", {
+      threadId: "thr-b",
+      enabled: true,
+    });
+
+    const result = (await host.harness.behavior.callRpc(
+      "getThreadNotifyStates",
+      { threadIds: ["thr-a", "thr-b"] },
+    )) as {
+      quasarConfigured: boolean;
+      stations: { id: string; name: string; roomName: string | null; online: boolean }[];
+      states: Record<string, { enabled: boolean; stationId: string | null }>;
+    };
+    expect(result.quasarConfigured).toBe(true);
+    expect(result.stations).toEqual([
+      {
+        id: "iot-station-1",
+        name: "Станция",
+        roomName: null,
+        online: true,
+      },
+    ]);
+    expect(result.states).toEqual({
+      "thr-a": { enabled: false, stationId: "iot-station-1" },
+      "thr-b": { enabled: true, stationId: "iot-station-1" },
+    });
+  });
+
+  it("speakMessage очищает markdown и озвучивает на целевой Станции", async () => {
+    const quasar = mockQuasarFetch();
+    const { host } = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+      },
+      quasarFetch: quasar,
+    });
+
+    const result = (await host.harness.behavior.callRpc("speakMessage", {
+      text: "## Привет\nВсем **мир**",
+    })) as { ok: boolean; spokenText?: string };
+    expect(result.ok).toBe(true);
+    expect(result.spokenText).toBe("Привет. Всем мир.");
+    expect(ttsCalls(quasar.calls)).toEqual([
+      { deviceId: "iot-station-1", text: "Привет. Всем мир." },
+    ]);
+  });
+
+  it("speakMessage возвращает ошибку без Станции и для текста из одного кода", async () => {
+    const quasar = mockQuasarFetch();
+    const noStation = await load({
+      settings: { oauthToken: TOKEN, quasarCookie: QUASAR_COOKIE },
+      quasarFetch: quasar,
+    });
+
+    const noStationResult = (await noStation.host.harness.behavior.callRpc(
+      "speakMessage",
+      { text: "Привет" },
+    )) as { ok: boolean; error?: string };
+    expect(noStationResult.ok).toBe(false);
+    expect(noStationResult.error).toContain("Станция не выбрана");
+
+    const withStation = await load({
+      settings: {
+        oauthToken: TOKEN,
+        quasarCookie: QUASAR_COOKIE,
+        notifyStationId: "iot-station-1",
+      },
+      quasarFetch: mockQuasarFetch(),
+    });
+    const codeOnly = (await withStation.host.harness.behavior.callRpc(
+      "speakMessage",
+      { text: "```ts\nconst value = 1;\n```" },
+    )) as { ok: boolean; error?: string };
+    expect(codeOnly.ok).toBe(false);
+    expect(codeOnly.error).toContain("нет текста");
   });
 });
 

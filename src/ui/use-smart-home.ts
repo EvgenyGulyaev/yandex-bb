@@ -40,6 +40,8 @@ const EMPTY_NOTIFY: NotifySettings = {
   onIdle: false,
   onFailed: false,
   onInteraction: false,
+  scope: "selected",
+  replyMode: "summary",
 };
 
 const INITIAL_STATE: SmartHomeViewState = {
