@@ -78,8 +78,8 @@ function headerDetail(
 
 function replyModeClass(active: boolean): string {
   return active
-    ? "rounded px-1.5 py-0.5 text-[11px] font-medium bg-background text-foreground shadow-sm"
-    : "rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground";
+    ? "min-w-0 truncate rounded px-1.5 py-1 text-center text-[11px] font-medium bg-background text-foreground shadow-sm"
+    : "min-w-0 truncate rounded px-1.5 py-1 text-center text-[11px] text-muted-foreground hover:text-foreground";
 }
 
 const EMPTY_NOTIFY: NotifySettings = {
@@ -400,7 +400,7 @@ export function AliceComposerNotifyButton() {
           align="end"
           sideOffset={8}
           collisionPadding={8}
-          className="z-50 w-64 rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg outline-none"
+          className="z-50 w-72 max-w-[calc(100vw-16px)] overflow-hidden rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg outline-none"
         >
           <AliceStationPickerContent
             threadId={threadId}
@@ -642,14 +642,14 @@ export function AliceStationPickerContent({
         ) : null}
       </div>
 
-      <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-1.5">
-        <span className="text-[11px] text-muted-foreground">
-          Озвучивать:
+      <div className="flex flex-col gap-1 border-t border-border/60 pt-1.5">
+        <span className="px-1 text-[11px] text-muted-foreground">
+          Озвучивать
         </span>
         <div
           role="group"
           aria-label="Формат озвучки"
-          className="flex items-center gap-0.5 rounded-md bg-muted/60 p-0.5"
+          className="grid w-full grid-cols-4 gap-0.5 rounded-md bg-muted/60 p-0.5"
         >
           {REPLY_MODES.map((mode) => (
             <button
