@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { toast } from "sonner";
 import {
   experimental_THREAD_ACTION_GROUPS,
+  useBbNavigate,
   useComposer,
   useRealtime,
   useRpc,
@@ -13,6 +15,7 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../../server";
 import type {
+  NotifyReplyMode,
   NotifySettings,
   ThreadNotifyState,
   ThreadNotifyStation,
@@ -21,6 +24,52 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 
 const STATE_CHANGED = "state-changed";
+
+export const ALICE_STATION_PICKER_POPUP_ID = "alice-station-picker";
+
+export function shortStationLabel(station: ThreadNotifyStation): string {
+  const base = station.roomName?.trim() || station.name.trim();
+  return base.length > 18 ? `${base.slice(0, 17)}…` : base;
+}
+
+function sortStationsForPicker(
+  stations: readonly ThreadNotifyStation[],
+): ThreadNotifyStation[] {
+  return [...stations].sort((left, right) => {
+    if (left.online !== right.online) return left.online ? -1 : 1;
+    return left.name.localeCompare(right.name, "ru");
+  });
+}
+
+function stationRoomSuffix(station: ThreadNotifyStation): string {
+  return station.roomName ? ` (${station.roomName})` : "";
+}
+
+function stationTitle(station: ThreadNotifyStation): string {
+  return `Озвучка: ${station.name}${stationRoomSuffix(station)} — нажмите, чтобы выбрать Станцию`;
+}
+
+function headerDetail(
+  enabled: boolean,
+  station: ThreadNotifyStation | undefined,
+): string {
+  if (enabled && station !== undefined) {
+    return `Озвучка ответов: ${station.name}${stationRoomSuffix(station)} — нажмите, чтобы сменить Станцию`;
+  }
+  if (enabled) {
+    return "Озвучка ответов включена — нажмите, чтобы сменить Станцию";
+  }
+  if (station !== undefined) {
+    return `Выбрать Станцию для треда (по умолчанию: ${station.name})`;
+  }
+  return "Выбрать Станцию Алисы для этого треда";
+}
+
+function replyModeClass(active: boolean): string {
+  return active
+    ? "rounded px-1.5 py-0.5 text-[11px] font-medium bg-background text-foreground shadow-sm"
+    : "rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground";
+}
 
 const EMPTY_NOTIFY: NotifySettings = {
   stationId: "",
@@ -43,6 +92,7 @@ export interface ThreadNotifyData {
     enabled: boolean,
     stationId?: string,
   ): Promise<void>;
+  setReplyMode(mode: NotifyReplyMode): Promise<void>;
 }
 
 export interface MessageSpeakData {
@@ -169,6 +219,32 @@ export function useThreadNotifyData(
     [updateThread],
   );
 
+  const setReplyMode = useCallback(
+    async (mode: NotifyReplyMode) => {
+      const previous = notifyRef.current;
+      setNotify({ ...previous, replyMode: mode });
+      try {
+        const response = await rpc.call("setNotifySettings", {
+          replyMode: mode,
+        });
+        if (!response.ok) {
+          setNotify(previous);
+          toast.error("Не удалось переключить формат озвучки");
+          return;
+        }
+        setNotify(response.notify);
+      } catch (cause) {
+        setNotify(previous);
+        toast.error(
+          cause instanceof Error
+            ? cause.message
+            : "Не удалось переключить формат озвучки",
+        );
+      }
+    },
+    [rpc],
+  );
+
   return {
     quasarConfigured,
     notify,
@@ -177,6 +253,7 @@ export function useThreadNotifyData(
     pendingIds,
     toggleThread,
     updateThread,
+    setReplyMode,
   };
 }
 
@@ -245,6 +322,11 @@ export function AliceComposerNotifyButton() {
     data.stations.find((candidate) => candidate.id === state?.stationId) ??
     data.stations.find((candidate) => candidate.id === data.notify.stationId);
 
+  const onClick = () => {
+    if (composer.experimental_openPopup(ALICE_STATION_PICKER_POPUP_ID)) return;
+    void data.toggleThread(threadId);
+  };
+
   return (
     <Button
       type="button"
@@ -258,17 +340,274 @@ export function AliceComposerNotifyButton() {
       aria-label="Озвучка на Алисе"
       aria-pressed={enabled}
       title={
-        enabled
-          ? station === undefined
-            ? "Озвучка на Алисе включена"
-            : `Озвучка на Алисе: ${station.name}`
-          : "Включить озвучку ответов на Алисе"
+        enabled && station !== undefined
+          ? stationTitle(station)
+          : enabled
+            ? "Озвучка на Алисе включена — нажмите, чтобы выбрать Станцию"
+            : "Выбрать Станцию Алисы для этого треда"
       }
       disabled={data.pendingIds.has(threadId)}
-      onClick={() => void data.toggleThread(threadId)}
+      onClick={onClick}
     >
       <Icon name="alice-smart-home/yandex" className="size-4" />
     </Button>
+  );
+}
+
+type StationPickerOption =
+  | {
+      kind: "off";
+      id: "off";
+      label: string;
+      description: string;
+      selected: boolean;
+    }
+  | {
+      kind: "station";
+      id: string;
+      station: ThreadNotifyStation;
+      selected: boolean;
+      isDefault: boolean;
+    };
+
+export function AliceStationPickerPopup() {
+  const composer = useComposer();
+  const navigate = useBbNavigate();
+  const threadId =
+    composer.scope.kind === "thread" ? composer.scope.threadId : null;
+  const data = useThreadNotifyData(threadId === null ? [] : [threadId]);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const state = threadId === null ? undefined : data.states[threadId];
+  const enabled = state?.enabled === true;
+  const activeStationId = enabled
+    ? (state?.stationId ?? (data.notify.stationId || null))
+    : null;
+
+  const options: StationPickerOption[] = [
+    {
+      kind: "off",
+      id: "off",
+      label: "Выкл",
+      description: "Не озвучивать этот тред",
+      selected: !enabled,
+    },
+    ...sortStationsForPicker(data.stations).map((item) => ({
+      kind: "station" as const,
+      id: item.id,
+      station: item,
+      selected: enabled && activeStationId === item.id,
+      isDefault: item.id === data.notify.stationId,
+    })),
+  ];
+
+  const selectedIndex = options.findIndex((option) => option.selected);
+  const [activeIndex, setActiveIndex] = useState(() =>
+    selectedIndex < 0 ? 0 : selectedIndex,
+  );
+
+  useEffect(() => {
+    containerRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    setActiveIndex(selectedIndex < 0 ? 0 : selectedIndex);
+  }, [selectedIndex]);
+
+  if (threadId === null) return null;
+
+  const selectOption = async (option: StationPickerOption) => {
+    if (option.kind === "off") {
+      await data.updateThread(threadId, false);
+    } else {
+      await data.updateThread(threadId, true, option.station.id);
+    }
+    composer.experimental_closePopup();
+  };
+
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (options.length === 0) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setActiveIndex((current) => (current + 1) % options.length);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setActiveIndex(
+        (current) => (current - 1 + options.length) % options.length,
+      );
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      const option = options[activeIndex % options.length];
+      if (option !== undefined) void selectOption(option);
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      composer.experimental_closePopup();
+    }
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      tabIndex={-1}
+      className="flex w-72 max-w-full flex-col gap-1.5 p-2 outline-none"
+      onKeyDown={onKeyDown}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Icon
+            name="alice-smart-home/yandex"
+            className="size-4 shrink-0 text-primary"
+          />
+          <span className="truncate text-xs font-medium">
+            Озвучка этого треда
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            aria-label="Настройки плагина"
+            title="Настройки плагина"
+            className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+            onClick={() => {
+              composer.experimental_closePopup();
+              navigate.experimental_toSettings();
+            }}
+          >
+            <Icon name="Settings" className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            aria-label="Закрыть"
+            title="Закрыть"
+            className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+            onClick={() => composer.experimental_closePopup()}
+          >
+            <Icon name="X" className="size-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <div
+        role="listbox"
+        aria-label="Станция для озвучки треда"
+        className="flex max-h-60 flex-col gap-0.5 overflow-y-auto"
+      >
+        {options.map((option, index) => (
+          <button
+            key={option.kind === "off" ? "off" : option.id}
+            type="button"
+            role="option"
+            aria-selected={option.selected}
+            data-active={index === activeIndex ? "true" : undefined}
+            className={
+              index === activeIndex
+                ? "flex w-full items-center gap-2 rounded-md bg-muted px-2 py-1.5 text-left text-xs"
+                : "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted/60"
+            }
+            onClick={() => void selectOption(option)}
+          >
+            {option.kind === "off" ? (
+              <>
+                <Icon
+                  name="VolumeX"
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                />
+                <span className="flex min-w-0 flex-col">
+                  <span className="truncate font-medium">{option.label}</span>
+                  <span className="truncate text-[11px] text-muted-foreground">
+                    {option.description}
+                  </span>
+                </span>
+                {option.selected ? (
+                  <Icon
+                    name="Check"
+                    className="ml-auto size-3.5 text-primary"
+                  />
+                ) : null}
+              </>
+            ) : (
+              <>
+                <Icon
+                  name={option.station.online ? "Speaker" : "WifiOff"}
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                />
+                <span className="flex min-w-0 flex-col">
+                  <span className="truncate font-medium">
+                    {option.station.name}
+                  </span>
+                  <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                    {option.station.roomName ? (
+                      <span className="truncate">
+                        {option.station.roomName}
+                      </span>
+                    ) : null}
+                    {option.isDefault ? (
+                      <span className="shrink-0 rounded bg-muted px-1 text-[10px]">
+                        по умолчанию
+                      </span>
+                    ) : null}
+                    {option.station.online ? null : (
+                      <span className="shrink-0 text-[10px]">оффлайн</span>
+                    )}
+                  </span>
+                </span>
+                {option.station.online ? (
+                  <span
+                    aria-hidden="true"
+                    className="size-1.5 shrink-0 rounded-full bg-emerald-500"
+                  />
+                ) : null}
+                {option.selected ? (
+                  <Icon
+                    name="Check"
+                    className="ml-auto size-3.5 shrink-0 text-primary"
+                  />
+                ) : null}
+              </>
+            )}
+          </button>
+        ))}
+        {data.stations.length === 0 ? (
+          <p className="px-2 py-1 text-[11px] text-muted-foreground">
+            Станции не найдены
+          </p>
+        ) : null}
+      </div>
+
+      <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-1.5">
+        <span className="text-[11px] text-muted-foreground">
+          Озвучивать:
+        </span>
+        <div
+          role="group"
+          aria-label="Формат озвучки"
+          className="flex items-center gap-0.5 rounded-md bg-muted/60 p-0.5"
+        >
+          <button
+            type="button"
+            aria-pressed={data.notify.replyMode === "summary"}
+            className={replyModeClass(data.notify.replyMode === "summary")}
+            onClick={() => void data.setReplyMode("summary")}
+          >
+            Ответ
+          </button>
+          <button
+            type="button"
+            aria-pressed={data.notify.replyMode === "status"}
+            className={replyModeClass(data.notify.replyMode === "status")}
+            onClick={() => void data.setReplyMode("status")}
+          >
+            Статус
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -280,7 +619,7 @@ export const aliceHeaderThreadAction: PluginThreadActionRegistration<ThreadNotif
     group: "alice-smart-home",
     placement: "header",
     useData: ({ threadIds }) => useThreadNotifyData(threadIds),
-    item: ({ thread, data }) => {
+    item: ({ thread, data, composer }) => {
       if (!data.quasarConfigured) return null;
       const state = data.states[thread.id];
       const enabled = state?.enabled === true;
@@ -290,16 +629,22 @@ export const aliceHeaderThreadAction: PluginThreadActionRegistration<ThreadNotif
           (candidate) => candidate.id === data.notify.stationId,
         );
       return {
-        label: enabled ? "Алиса: вкл" : "Алиса",
-        detail: enabled
-          ? station === undefined
-            ? "Озвучка на Алисе включена"
-            : `Озвучка на Алисе: ${station.name}`
-          : station === undefined
-            ? "Выберите Станцию в меню треда или в настройках «Умный дом»"
-            : `Включить озвучку ответов на Алисе (${station.name})`,
+        label: !enabled
+          ? "Алиса"
+          : station !== undefined
+            ? `Алиса · ${shortStationLabel(station)}`
+            : "Алиса: вкл",
+        detail: headerDetail(enabled, station),
         icon: "alice-smart-home/yandex",
-        run: () => data.toggleThread(thread.id),
+        run: () => {
+          if (
+            composer !== null &&
+            composer.experimental_openPopup(ALICE_STATION_PICKER_POPUP_ID)
+          ) {
+            return;
+          }
+          return data.toggleThread(thread.id);
+        },
       };
     },
   };
